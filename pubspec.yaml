@@ -1,0 +1,108 @@
+name: travel_mate
+description: 记录去过的旅游地方，快速导入相册照片及定位行程攻略，用于后续分享。
+publish_to: "none"
+version: 0.1.1+2
+
+environment:
+  sdk: ">=3.6.0 <4.0.0"
+  flutter: ">=3.27.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+  # 状态管理
+  flutter_riverpod: ^2.5.1
+  riverpod_annotation: ^2.3.5
+
+  # 路由
+  go_router: ^14.2.0
+
+  # 本地存储
+  hive: ^2.2.3
+  hive_flutter: ^1.1.0
+  path_provider: ^2.1.3
+  shared_preferences: ^2.2.3
+  file_selector: ^1.0.3
+
+  # 地图：当前使用开放在线底图；高德原生 SDK 后续专项接入。
+  # 定位 / 权限
+  geolocator: ^12.0.0
+  permission_handler: ^11.3.1
+
+  # 相册 / 图片
+  photo_manager: ^3.3.0
+  image_picker: ^1.1.2
+  gal: ^2.2.1
+
+  # 分享
+  share_plus: ^9.0.0
+  flutter_svg: ^2.0.10+1
+  cached_network_image: ^3.3.1
+
+  # 工具
+  intl: ^0.19.0
+  uuid: ^4.4.0
+  crypto: ^3.0.7
+  collection: ^1.18.0
+  logger: ^2.0.2+1
+  freezed_annotation: ^2.4.1
+  json_annotation: ^4.9.0
+
+  cupertino_icons: ^1.0.8
+  flutter_map: ^8.3.0
+  latlong2: ^0.9.1
+  url_launcher: ^6.3.2
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+  flutter_lints: ^4.0.0
+  build_runner: ^2.4.11
+  freezed: ^2.5.2
+  json_serializable: ^6.8.0
+  hive_generator: ^2.0.1
+  riverpod_generator: ^2.4.0
+  custom_lint: ^0.6.4
+  riverpod_lint: ^2.3.10
+  flutter_launcher_icons: ^0.13.1
+  flutter_native_splash: ^2.4.0
+
+flutter:
+  config:
+    enable-swift-package-manager: false
+  uses-material-design: true
+
+  assets:
+    - assets/images/
+    - assets/icons/
+    - assets/data/
+
+  # 资源（后续按模块拆分）
+
+# 应用图标生成配置
+# 1. 把 1024x1024 的应用图标 PNG 放到 assets/icons/app_icon.png
+# 2. 前景图（可选）放到 assets/icons/app_icon_foreground.png（推荐 1024x1024，透明背景）
+# 3. 执行 `dart run flutter_launcher_icons`
+flutter_launcher_icons:
+  android: true
+  ios: true
+  remove_alpha_ios: true
+  image_path: "assets/icons/app_icon.png"
+  adaptive_icon_background: "#F7F8F2"
+  adaptive_icon_foreground: "assets/icons/app_icon_foreground.png"
+
+# 启动屏配置
+# 1. 把 Logo PNG（推荐 512x512，透明背景）放到 assets/splash/logo.png
+# 2. 执行 `dart run flutter_native_splash:create`
+flutter_native_splash:
+  color: "#F7F8F2"
+  image: assets/splash/logo.png
+  android_12:
+    color: "#F7F8F2"
+    image: assets/splash/logo.png
+  fullscreen: true
+  fill: true
+  android_gravity: center
+  ios_content_mode: center

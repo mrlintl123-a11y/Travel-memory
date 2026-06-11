@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  启动屏 Logo 设计稿
+  推荐导出 512x512 PNG（透明背景）到 assets/splash/logo.png
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <g transform="translate(256 256)">
+    <circle r="120" fill="#6B9080" opacity="0.12"/>
+    <circle r="80" fill="none" stroke="#6B9080" stroke-width="6"/>
+    <circle r="40" fill="#E2C275"/>
+    <polygon points="0,-66 13,0 0,66 -13,0" fill="#3A5A40"/>
+    <circle r="9" fill="#F7F8F2"/>
+  </g>
+  <text x="256" y="440" text-anchor="middle"
+        font-family="-apple-system, PingFang SC, sans-serif"
+        font-size="48" font-weight="600" fill="#3A5A40">足迹</text>
+</svg>

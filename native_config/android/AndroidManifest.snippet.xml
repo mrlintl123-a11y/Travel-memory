@@ -1,0 +1,42 @@
+<!--
+  Android AndroidManifest.xml 关键权限片段
+  在 android/app/src/main/AndroidManifest.xml 的 <manifest> 节点内（application 之前）合并
+  AMap Key 配置需要在 application 节点下添加 meta-data
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.example.travel_mate">
+
+    <!-- 网络 -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+    <!-- 定位 -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
+
+    <!-- 存储 / 相册 -->
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_LOCATION" />
+
+    <!-- 相机 -->
+    <uses-permission android:name="android.permission.CAMERA" />
+
+    <!-- 写入相册 -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
+
+    <application
+        android:label="足迹"
+        android:icon="@mipmap/ic_launcher">
+        <!-- 高德地图 Key -->
+        <meta-data
+            android:name="com.amap.api.v2.apikey"
+            android:value="请填入您的高德地图 API Key" />
+
+        <!-- AMap Location -->
+        <service android:name="com.amap.api.location.APSService" />
+    </application>
+</manifest>

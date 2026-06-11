@@ -1,0 +1,1361 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+import 'package:latlong2/latlong.dart' hide Path;
+import 'package:url_launcher/url_launcher.dart';
+
+import '../../../../app/routes/route_names.dart';
+import '../../../../app/theme/app_colors.dart';
+import '../../../../core/constants/app_constants.dart';
+import '../../../../core/providers/repository_providers.dart';
+import '../../../../core/services/location_service.dart';
+import '../../../../data/models/admin_settings.dart';
+import '../../../../data/models/footprint.dart';
+import '../../../../shared/widgets/empty_view.dart';
+import '../providers/map_providers.dart';
+import '../widgets/footprint_info_card.dart';
+
+/// 地图首页
+///
+/// Web、桌面和高德接入前的移动端先使用开放在线底图。
+/// 离线模式与网络异常时保留本地足迹预览作为兜底。
+class MapPage extends ConsumerWidget {
+  const MapPage({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final footprints = ref.watch(footprintRepositoryProvider).getAll();
+    final settings = ref.watch(adminSettingsRepositoryProvider).get();
+    return _MapScaffold(
+      footprints: footprints,
+      selectedId: ref.watch(selectedFootprintIdProvider),
+      onSelect: (id) {
+        ref.read(selectedFootprintIdProvider.notifier).state = id;
+      },
+      settings: settings,
+      notice: _noticeFor(settings),
+      showOnlineMap: settings.mapMode != MapDisplayMode.preview &&
+          settings.mapMode != MapDisplayMode.offlineOpenMap,
+    );
+  }
+
+  String _noticeFor(AdminSettings settings) {
+    return switch (settings.mapMode) {
+      MapDisplayMode.onlineOpenMap => '在线开放底图已加载。长按地图可在任意位置新建打卡。',
+      MapDisplayMode.preview => '当前使用不依赖网络的足迹预览地图。',
+      MapDisplayMode.onlineAmap => AppConstants.hasAmapKey
+          ? '高德 Key 已配置；原生地图接入前暂使用在线开放底图。'
+          : '高德 Key 未配置；当前使用在线开放底图。',
+      MapDisplayMode.offlineOpenMap => settings.hasOfflinePack
+          ? '${settings.offlinePackFormat.label} 已登记；离线渲染接入前使用足迹预览。'
+          : '未导入离线地图包，当前使用足迹预览地图。',
+    };
+  }
+}
+
+class _MapScaffold extends StatelessWidget {
+  const _MapScaffold({
+    required this.footprints,
+    required this.selectedId,
+    required this.onSelect,
+    required this.settings,
+    required this.notice,
+    required this.showOnlineMap,
+  });
+
+  final List<Footprint> footprints;
+  final String? selectedId;
+  final ValueChanged<String?> onSelect;
+  final AdminSettings settings;
+  final String notice;
+  final bool showOnlineMap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('地图'),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.layers_outlined),
+            onPressed: () => context.push(RouteNames.mapReadiness),
+            tooltip: '地图整备',
+          ),
+          IconButton(
+            icon: const Icon(Icons.where_to_vote_outlined),
+            onPressed: () => context.push(RouteNames.checkinPlaces),
+            tooltip: '我打卡的地点',
+          ),
+          IconButton(
+            icon: const Icon(Icons.photo_library_outlined),
+            onPressed: () => context.push(RouteNames.photoImport),
+            tooltip: '导入相册',
+          ),
+        ],
+      ),
+      body: Stack(
+        children: [
+          Positioned.fill(
+            child: showOnlineMap
+                ? _OnlineFootprintMap(
+                    footprints: footprints,
+                    selectedId: selectedId,
+                    onSelect: onSelect,
+                    notice: notice,
+                  )
+                : _FootprintPreviewMap(
+                    footprints: footprints,
+                    selectedId: selectedId,
+                    onSelect: onSelect,
+                    notice: notice,
+                  ),
+          ),
+          Positioned(
+            right: 12,
+            top: 76,
+            child: _MapToolTray(
+              footprints: footprints,
+              settings: settings,
+            ),
+          ),
+          Positioned(
+            right: 12,
+            bottom: selectedId != null ? 200 : 54,
+            child: FloatingActionButton(
+              heroTag: 'map_add',
+              backgroundColor: AppColors.primary,
+              foregroundColor: AppColors.textOnPrimary,
+              onPressed: () => context.push(RouteNames.footprintCreate),
+              child: const Icon(Icons.add_location_alt_outlined),
+            ),
+          ),
+          if (selectedId != null)
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: FootprintInfoCard(footprintId: selectedId!),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _OnlineFootprintMap extends StatefulWidget {
+  const _OnlineFootprintMap({
+    required this.footprints,
+    required this.selectedId,
+    required this.onSelect,
+    required this.notice,
+  });
+
+  final List<Footprint> footprints;
+  final String? selectedId;
+  final ValueChanged<String?> onSelect;
+  final String notice;
+
+  @override
+  State<_OnlineFootprintMap> createState() => _OnlineFootprintMapState();
+}
+
+class _OnlineFootprintMapState extends State<_OnlineFootprintMap> {
+  final MapController _mapController = MapController();
+  final Set<String> _loadedTileKeys = <String>{};
+  Timer? _tileLoadingTimer;
+  var _mapReady = false;
+  var _locating = false;
+  var _tileFailureCount = 0;
+  var _tileRetrySeed = 0;
+  var _tileSourceIndex = 0;
+  var _showTileError = false;
+  LatLng? _currentLocation;
+
+  List<String> get _tileSources {
+    final values = <String>[
+      AppConstants.openMapTileUrl,
+      AppConstants.openMapFallbackTileUrl,
+    ];
+    return values
+        .map((item) => item.trim())
+        .where((item) => item.isNotEmpty)
+        .toSet()
+        .toList();
+  }
+
+  String get _tileUrlTemplate {
+    final sources = _tileSources;
+    final safeIndex = _tileSourceIndex.clamp(0, sources.length - 1).toInt();
+    return sources[safeIndex];
+  }
+
+  String? get _fallbackTileUrlTemplate {
+    final sources = _tileSources;
+    if (sources.length < 2) return null;
+    return sources[(_tileSourceIndex + 1) % sources.length];
+  }
+
+  String get _notice {
+    if (_showTileError) {
+      return '底图瓦片暂未加载成功，已保留本地足迹路线；可点重试切换备用源。';
+    }
+    if (_loadedTileKeys.isEmpty) {
+      return '正在加载在线开放底图；足迹点和路线已可先查看。';
+    }
+    return widget.notice;
+  }
+
+  List<Footprint> get _validFootprints => widget.footprints
+      .where(
+        (item) =>
+            item.lat >= -90 &&
+            item.lat <= 90 &&
+            item.lng >= -180 &&
+            item.lng <= 180,
+      )
+      .toList();
+
+  @override
+  void didUpdateWidget(covariant _OnlineFootprintMap oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_mapReady || widget.selectedId == oldWidget.selectedId) return;
+    final selected = _selectedFootprint();
+    if (selected == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _mapController.move(LatLng(selected.lat, selected.lng), 14);
+    });
+  }
+
+  @override
+  void dispose() {
+    _tileLoadingTimer?.cancel();
+    _mapController.dispose();
+    super.dispose();
+  }
+
+  Footprint? _selectedFootprint() {
+    for (final item in _validFootprints) {
+      if (item.id == widget.selectedId) return item;
+    }
+    return null;
+  }
+
+  List<Footprint> _routeFootprints() {
+    final items = [..._validFootprints];
+    items.sort(
+      (a, b) => (a.visitedAt ?? a.createdAt ?? DateTime(1970)).compareTo(
+        b.visitedAt ?? b.createdAt ?? DateTime(1970),
+      ),
+    );
+    return items;
+  }
+
+  CameraFit? _initialFit() {
+    if (widget.selectedId != null || _validFootprints.length < 2) return null;
+    return CameraFit.coordinates(
+      coordinates: [
+        for (final item in _validFootprints) LatLng(item.lat, item.lng),
+      ],
+      padding: const EdgeInsets.fromLTRB(72, 112, 92, 156),
+      maxZoom: 13,
+      minZoom: 2,
+    );
+  }
+
+  LatLng _initialCenter() {
+    final selected = _selectedFootprint();
+    if (selected != null) return LatLng(selected.lat, selected.lng);
+    if (_validFootprints.isNotEmpty) {
+      final first = _validFootprints.first;
+      return LatLng(first.lat, first.lng);
+    }
+    return const LatLng(
+      AppConstants.defaultMapCenterLat,
+      AppConstants.defaultMapCenterLng,
+    );
+  }
+
+  void _handleTileError() {
+    _tileFailureCount += 1;
+    if (_tileFailureCount < 3 || !mounted || _showTileError) return;
+    setState(() => _showTileError = true);
+  }
+
+  void _retryTiles() {
+    final sources = _tileSources;
+    setState(() {
+      if (sources.length > 1) {
+        _tileSourceIndex = (_tileSourceIndex + 1) % sources.length;
+      }
+      _tileFailureCount = 0;
+      _loadedTileKeys.clear();
+      _showTileError = false;
+      _tileRetrySeed += 1;
+    });
+    _startTileWatchdog();
+  }
+
+  void _startTileWatchdog() {
+    _tileLoadingTimer?.cancel();
+    _tileLoadingTimer = Timer(const Duration(seconds: 8), () {
+      if (!mounted || _loadedTileKeys.isNotEmpty || _showTileError) return;
+      setState(() => _showTileError = true);
+    });
+  }
+
+  Widget _trackTile(BuildContext context, Widget tileWidget, TileImage tile) {
+    if (tile.loadFinishedAt != null && !tile.loadError) {
+      final key = tile.coordinates.toString();
+      if (!_loadedTileKeys.contains(key)) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || _loadedTileKeys.contains(key)) return;
+          setState(() {
+            _loadedTileKeys.add(key);
+            _showTileError = false;
+          });
+        });
+      }
+    }
+    return tileWidget;
+  }
+
+  void _zoomBy(double delta) {
+    if (!_mapReady) return;
+    final camera = _mapController.camera;
+    _mapController.move(
+      camera.center,
+      (camera.zoom + delta).clamp(2, 18).toDouble(),
+    );
+  }
+
+  void _fitFootprints() {
+    if (!_mapReady) return;
+    final points = [
+      for (final item in _validFootprints) LatLng(item.lat, item.lng),
+    ];
+    if (points.length > 1) {
+      _mapController.fitCamera(
+        CameraFit.coordinates(
+          coordinates: points,
+          padding: const EdgeInsets.fromLTRB(72, 112, 92, 156),
+          maxZoom: 13,
+          minZoom: 2,
+        ),
+      );
+      return;
+    }
+    if (points.length == 1) {
+      _mapController.move(points.first, 13);
+      return;
+    }
+    _mapController.move(
+      const LatLng(
+        AppConstants.defaultMapCenterLat,
+        AppConstants.defaultMapCenterLng,
+      ),
+      AppConstants.defaultMapZoom,
+    );
+  }
+
+  Future<void> _locateMe() async {
+    if (_locating) return;
+    setState(() => _locating = true);
+    try {
+      final position = await LocationService.instance.getCurrentPosition();
+      if (!mounted) return;
+      if (position == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('未获得定位权限，请检查浏览器或系统设置')),
+        );
+        return;
+      }
+      final point = LatLng(position.latitude, position.longitude);
+      setState(() => _currentLocation = point);
+      if (_mapReady) _mapController.move(point, 14);
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('暂时无法获取当前位置')),
+      );
+    } finally {
+      if (mounted) setState(() => _locating = false);
+    }
+  }
+
+  Future<void> _showCreateSheet(LatLng point) {
+    return showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) => _MapSheetScaffold(
+        title: '在这里打卡',
+        icon: Icons.add_location_alt_outlined,
+        children: [
+          const Text('已选择地图位置，可直接创建足迹并补充地点名称、类型和笔记。'),
+          const SizedBox(height: 12),
+          _MapInfoRow(
+            label: '坐标',
+            value:
+                '${point.latitude.toStringAsFixed(5)}, ${point.longitude.toStringAsFixed(5)}',
+          ),
+          const SizedBox(height: 12),
+          FilledButton.icon(
+            onPressed: () {
+              Navigator.pop(sheetContext);
+              context.push(
+                RouteNames.footprintCreate,
+                extra: {'lat': point.latitude, 'lng': point.longitude},
+              );
+            },
+            icon: const Icon(Icons.where_to_vote_outlined),
+            label: const Text('创建打卡地点'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final route = _routeFootprints();
+    final selected = _selectedFootprint();
+    final initialZoom = selected != null
+        ? 14.0
+        : _validFootprints.length == 1
+            ? 13.0
+            : AppConstants.defaultMapZoom;
+
+    return Stack(
+      children: [
+        Positioned.fill(
+          child: FlutterMap(
+            mapController: _mapController,
+            options: MapOptions(
+              initialCenter: _initialCenter(),
+              initialZoom: initialZoom,
+              initialCameraFit: _initialFit(),
+              minZoom: 2,
+              maxZoom: 18,
+              backgroundColor: AppColors.memoryMapTint,
+              keepAlive: true,
+              onMapReady: () {
+                setState(() => _mapReady = true);
+                _startTileWatchdog();
+              },
+              onTap: (_, __) => widget.onSelect(null),
+              onSecondaryTap: (_, point) => _showCreateSheet(point),
+              onLongPress: (_, point) => _showCreateSheet(point),
+            ),
+            children: [
+              TileLayer(
+                key: ValueKey(_tileRetrySeed),
+                urlTemplate: _tileUrlTemplate,
+                fallbackUrl: _fallbackTileUrlTemplate,
+                userAgentPackageName: 'com.travel.mate.travel_mate',
+                maxNativeZoom: 19,
+                errorTileCallback: (_, __, ___) => _handleTileError(),
+                tileBuilder: _trackTile,
+              ),
+              if (route.length > 1)
+                PolylineLayer(
+                  polylines: [
+                    Polyline(
+                      points: [
+                        for (final item in route) LatLng(item.lat, item.lng),
+                      ],
+                      color: AppColors.surface,
+                      strokeWidth: 6,
+                    ),
+                    Polyline(
+                      points: [
+                        for (final item in route) LatLng(item.lat, item.lng),
+                      ],
+                      color: AppColors.memoryRoute,
+                      strokeWidth: 3,
+                    ),
+                  ],
+                ),
+              MarkerLayer(
+                markers: [
+                  for (final item in _validFootprints)
+                    Marker(
+                      point: LatLng(item.lat, item.lng),
+                      width: 46,
+                      height: 46,
+                      child: Center(
+                        child: _PreviewFootprintPin(
+                          footprint: item,
+                          selected: item.id == widget.selectedId,
+                          onTap: () => widget.onSelect(item.id),
+                        ),
+                      ),
+                    ),
+                  if (_currentLocation != null)
+                    Marker(
+                      point: _currentLocation!,
+                      width: 28,
+                      height: 28,
+                      child: const _CurrentLocationMarker(),
+                    ),
+                ],
+              ),
+              RichAttributionWidget(
+                showFlutterMapAttribution: false,
+                attributions: [
+                  TextSourceAttribution(
+                    'OpenStreetMap contributors',
+                    onTap: () => launchUrl(
+                      Uri.parse('https://www.openstreetmap.org/copyright'),
+                      mode: LaunchMode.externalApplication,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        Positioned(
+          left: 16,
+          top: 16,
+          right: 16,
+          child: _PreviewNotice(
+            notice: _notice,
+            count: _validFootprints.length,
+          ),
+        ),
+        Positioned(
+          left: 12,
+          top: 82,
+          child: _MapNavigationControls(
+            locating: _locating,
+            onZoomIn: () => _zoomBy(1),
+            onZoomOut: () => _zoomBy(-1),
+            onFit: _fitFootprints,
+            onLocate: _locateMe,
+          ),
+        ),
+        if (_validFootprints.isEmpty)
+          const Positioned(
+            left: 16,
+            right: 84,
+            bottom: 34,
+            child: _OnlineMapEmptyPrompt(),
+          ),
+        if (_showTileError)
+          Positioned(
+            left: 16,
+            right: 84,
+            bottom: _validFootprints.isEmpty ? 152 : 34,
+            child: _TileErrorBanner(onRetry: _retryTiles),
+          ),
+      ],
+    );
+  }
+}
+
+class _MapNavigationControls extends StatelessWidget {
+  const _MapNavigationControls({
+    required this.locating,
+    required this.onZoomIn,
+    required this.onZoomOut,
+    required this.onFit,
+    required this.onLocate,
+  });
+
+  final bool locating;
+  final VoidCallback onZoomIn;
+  final VoidCallback onZoomOut;
+  final VoidCallback onFit;
+  final VoidCallback onLocate;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: AppColors.surface,
+      borderRadius: BorderRadius.circular(8),
+      elevation: 1,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          IconButton(
+            onPressed: onZoomIn,
+            icon: const Icon(Icons.add),
+            tooltip: '放大地图',
+          ),
+          const SizedBox(width: 32, child: Divider()),
+          IconButton(
+            onPressed: onZoomOut,
+            icon: const Icon(Icons.remove),
+            tooltip: '缩小地图',
+          ),
+          const SizedBox(width: 32, child: Divider()),
+          IconButton(
+            onPressed: onFit,
+            icon: const Icon(Icons.center_focus_strong_outlined),
+            tooltip: '查看全部足迹',
+          ),
+          const SizedBox(width: 32, child: Divider()),
+          IconButton(
+            onPressed: locating ? null : onLocate,
+            icon: locating
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.my_location),
+            tooltip: '定位到我',
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CurrentLocationMarker extends StatelessWidget {
+  const _CurrentLocationMarker();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: BoxDecoration(
+        color: AppColors.info.withValues(alpha: 0.22),
+        shape: BoxShape.circle,
+      ),
+      alignment: Alignment.center,
+      child: Container(
+        width: 13,
+        height: 13,
+        decoration: BoxDecoration(
+          color: AppColors.info,
+          shape: BoxShape.circle,
+          border: Border.all(color: AppColors.surface, width: 2),
+        ),
+      ),
+    );
+  }
+}
+
+class _OnlineMapEmptyPrompt extends StatelessWidget {
+  const _OnlineMapEmptyPrompt();
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: AppColors.surface,
+      borderRadius: BorderRadius.circular(8),
+      elevation: 1,
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Row(
+          children: [
+            const Icon(
+              Icons.add_photo_alternate_outlined,
+              color: AppColors.primary,
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    '地图已经就绪',
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    '导入照片，或长按地图创建第一个打卡点。',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ],
+              ),
+            ),
+            IconButton(
+              onPressed: () => context.push(RouteNames.photoImport),
+              icon: const Icon(Icons.photo_library_outlined),
+              tooltip: '导入照片',
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _TileErrorBanner extends StatelessWidget {
+  const _TileErrorBanner({required this.onRetry});
+
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: AppColors.surface,
+      borderRadius: BorderRadius.circular(8),
+      elevation: 2,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
+        child: Row(
+          children: [
+            const Icon(Icons.cloud_off_outlined, color: AppColors.error),
+            const SizedBox(width: 10),
+            const Expanded(
+              child: Text('底图连接不稳定，已保留本地足迹图层。'),
+            ),
+            TextButton(onPressed: onRetry, child: const Text('重试')),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _FootprintPreviewMap extends StatelessWidget {
+  const _FootprintPreviewMap({
+    required this.footprints,
+    required this.selectedId,
+    required this.onSelect,
+    required this.notice,
+  });
+
+  final List<Footprint> footprints;
+  final String? selectedId;
+  final ValueChanged<String?> onSelect;
+  final String notice;
+
+  @override
+  Widget build(BuildContext context) {
+    if (footprints.isEmpty) {
+      return Stack(
+        children: [
+          const Positioned.fill(
+            child: ColoredBox(
+              color: AppColors.background,
+              child: CustomPaint(
+                painter: _PreviewMapPainter(points: []),
+              ),
+            ),
+          ),
+          Positioned.fill(
+            child: EmptyView(
+              icon: Icons.add_photo_alternate_outlined,
+              title: '把照片变成足迹地图',
+              subtitle: '$notice\n导入带定位的照片后，系统会按地点生成圆点和路线。',
+              action: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  FilledButton.icon(
+                    onPressed: () => context.push(RouteNames.photoImport),
+                    icon: const Icon(Icons.photo_library_outlined),
+                    label: const Text('导入照片'),
+                  ),
+                  const SizedBox(height: 10),
+                  OutlinedButton.icon(
+                    onPressed: () => context.push(RouteNames.footprintCreate),
+                    icon: const Icon(Icons.add_location_alt_outlined),
+                    label: const Text('手动添加地点'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
+    final bounds = _PreviewBounds.from(footprints);
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () => onSelect(null),
+      child: Container(
+        color: AppColors.background,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final size = Size(
+              constraints.maxWidth,
+              constraints.maxHeight,
+            );
+            final points = [
+              for (final fp in footprints) bounds.positionOf(fp, size),
+            ];
+            return Stack(
+              children: [
+                Positioned.fill(
+                  child: CustomPaint(
+                    painter: _PreviewMapPainter(points: points),
+                  ),
+                ),
+                Positioned(
+                  left: 16,
+                  top: 16,
+                  right: 16,
+                  child: _PreviewNotice(
+                    notice: notice,
+                    count: footprints.length,
+                  ),
+                ),
+                for (var i = 0; i < footprints.length; i++)
+                  Positioned(
+                    left: points[i].dx - 16,
+                    top: points[i].dy - 16,
+                    child: _PreviewFootprintPin(
+                      footprint: footprints[i],
+                      selected: footprints[i].id == selectedId,
+                      onTap: () => onSelect(footprints[i].id),
+                    ),
+                  ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+class _PreviewNotice extends StatelessWidget {
+  const _PreviewNotice({required this.notice, required this.count});
+
+  final String notice;
+  final int count;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: AppColors.surface,
+      borderRadius: BorderRadius.circular(8),
+      elevation: 1,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        child: Row(
+          children: [
+            const Icon(
+              Icons.map_outlined,
+              color: AppColors.primary,
+              size: 20,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                notice,
+                style: Theme.of(context).textTheme.bodySmall,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Text(
+              '$count 个足迹',
+              style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                    color: AppColors.primary,
+                    fontWeight: FontWeight.w700,
+                  ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _MapToolTray extends StatelessWidget {
+  const _MapToolTray({
+    required this.footprints,
+    required this.settings,
+  });
+
+  final List<Footprint> footprints;
+  final AdminSettings settings;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: AppColors.surface,
+      borderRadius: BorderRadius.circular(8),
+      elevation: 1,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _MapToolButton(
+              icon: Icons.where_to_vote_outlined,
+              label: '打卡',
+              onTap: () => context.push(RouteNames.checkinPlaces),
+            ),
+            _MapToolButton(
+              icon: Icons.offline_pin_outlined,
+              label: '离线',
+              onTap: () => _showOfflineSheet(context, settings),
+            ),
+            _MapToolButton(
+              icon: Icons.wb_sunny_outlined,
+              label: '天气',
+              onTap: () => _showWeatherSheet(context, footprints),
+            ),
+            _MapToolButton(
+              icon: Icons.attractions_outlined,
+              label: '景点',
+              onTap: () => _showScenicSheet(context, footprints),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _showOfflineSheet(BuildContext context, AdminSettings settings) {
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (_) => _OfflineMapStatusSheet(settings: settings),
+    );
+  }
+
+  void _showWeatherSheet(BuildContext context, List<Footprint> footprints) {
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (_) => _WeatherLayerSheet(footprints: footprints),
+    );
+  }
+
+  void _showScenicSheet(BuildContext context, List<Footprint> footprints) {
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (_) => _ScenicSpotSheet(footprints: footprints),
+    );
+  }
+}
+
+class _MapToolButton extends StatelessWidget {
+  const _MapToolButton({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: 54,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(8),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, color: AppColors.primary, size: 20),
+              const SizedBox(height: 4),
+              Text(label, style: Theme.of(context).textTheme.labelSmall),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _OfflineMapStatusSheet extends StatelessWidget {
+  const _OfflineMapStatusSheet({required this.settings});
+
+  final AdminSettings settings;
+
+  @override
+  Widget build(BuildContext context) {
+    return _MapSheetScaffold(
+      title: '离线地图备份',
+      icon: Icons.offline_pin_outlined,
+      children: [
+        _MapInfoRow(
+          label: '当前模式',
+          value: settings.mapMode.label,
+        ),
+        _MapInfoRow(
+          label: '离线包',
+          value: settings.offlinePackName ?? '未导入开放离线底图',
+        ),
+        if (settings.hasOfflinePack)
+          _MapInfoRow(
+            label: '包格式',
+            value: settings.offlinePackFormat.label,
+          ),
+        if (settings.hasOfflinePack)
+          _MapInfoRow(
+            label: '路径/来源',
+            value: settings.offlinePackPath ?? '未记录路径',
+          ),
+        _MapInfoRow(
+          label: '状态',
+          value: settings.offlinePackStatus,
+        ),
+        if (settings.offlinePackCheckedAt != null)
+          _MapInfoRow(
+            label: '最近登记',
+            value: _formatDateTime(settings.offlinePackCheckedAt!),
+          ),
+        const SizedBox(height: 14),
+        const Text(
+          '可落地方案：优先做开放离线底图包，选择或登记 MBTiles、PMTiles、合规离线瓦片压缩包；无离线包时继续使用当前足迹预览地图。高德、Google、Apple 不作为 Web/跨平台离线瓦片下载来源。',
+        ),
+        const SizedBox(height: 16),
+        Row(
+          children: [
+            Expanded(
+              child: OutlinedButton.icon(
+                onPressed: () => Navigator.pop(context),
+                icon: const Icon(Icons.check),
+                label: const Text('知道了'),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: FilledButton.icon(
+                onPressed: () {
+                  Navigator.pop(context);
+                  context.push(RouteNames.mapReadiness);
+                },
+                icon: const Icon(Icons.layers_outlined),
+                label: const Text('地图整备'),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  String _formatDateTime(DateTime value) {
+    final local = value.toLocal();
+    String two(int item) => item.toString().padLeft(2, '0');
+    return '${local.year}-${two(local.month)}-${two(local.day)} ${two(local.hour)}:${two(local.minute)}';
+  }
+}
+
+class _WeatherLayerSheet extends StatelessWidget {
+  const _WeatherLayerSheet({required this.footprints});
+
+  final List<Footprint> footprints;
+
+  @override
+  Widget build(BuildContext context) {
+    final latest = footprints.isEmpty ? null : footprints.first;
+    final city = latest?.city ?? latest?.country ?? '最近打卡地';
+    return _MapSheetScaffold(
+      title: '天气信息层',
+      icon: Icons.wb_sunny_outlined,
+      children: [
+        _MapInfoRow(label: '显示位置', value: city),
+        const _MapInfoRow(label: '当前状态', value: '本地预览，未接入实时天气 API'),
+        const SizedBox(height: 14),
+        const Text(
+          '建议方向：在线地图模式接入城市天气 API，根据当前视野或选中足迹展示天气；离线模式保留最近一次天气快照，并明确标注更新时间。',
+        ),
+        const SizedBox(height: 16),
+        OutlinedButton.icon(
+          onPressed: () => Navigator.pop(context),
+          icon: const Icon(Icons.layers_outlined),
+          label: const Text('先作为信息层保留'),
+        ),
+      ],
+    );
+  }
+}
+
+class _ScenicSpotSheet extends StatelessWidget {
+  const _ScenicSpotSheet({required this.footprints});
+
+  final List<Footprint> footprints;
+
+  @override
+  Widget build(BuildContext context) {
+    final attractions = footprints
+        .where((item) => item.type == FootprintType.attraction)
+        .take(5)
+        .toList();
+    return _MapSheetScaffold(
+      title: '景点信息层',
+      icon: Icons.attractions_outlined,
+      children: [
+        if (attractions.isEmpty)
+          const Text(
+            '当前还没有景点类足迹。后续可接入 POI/景点数据，用于显示附近景点、热门路线和可打卡地点。',
+          )
+        else ...[
+          Text(
+            '已记录景点',
+            style: Theme.of(context).textTheme.titleSmall,
+          ),
+          const SizedBox(height: 8),
+          for (final item in attractions)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading:
+                  const Icon(Icons.place_outlined, color: AppColors.primary),
+              title: Text(item.name),
+              subtitle: Text(item.city ?? item.address ?? '已记录位置'),
+            ),
+        ],
+        const SizedBox(height: 16),
+        FilledButton.icon(
+          onPressed: () {
+            Navigator.pop(context);
+            context.push(RouteNames.footprintCreate);
+          },
+          icon: const Icon(Icons.add_location_alt_outlined),
+          label: const Text('新增景点打卡'),
+        ),
+      ],
+    );
+  }
+}
+
+class _MapSheetScaffold extends StatelessWidget {
+  const _MapSheetScaffold({
+    required this.title,
+    required this.icon,
+    required this.children,
+  });
+
+  final String title;
+  final IconData icon;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      child: ListView(
+        shrinkWrap: true,
+        padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+        children: [
+          Row(
+            children: [
+              Icon(icon, color: AppColors.primary),
+              const SizedBox(width: 8),
+              Text(title, style: Theme.of(context).textTheme.titleLarge),
+            ],
+          ),
+          const SizedBox(height: 16),
+          ...children,
+        ],
+      ),
+    );
+  }
+}
+
+class _MapInfoRow extends StatelessWidget {
+  const _MapInfoRow({required this.label, required this.value});
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 76,
+            child: Text(
+              label,
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: AppColors.textSecondary,
+                  ),
+            ),
+          ),
+          Expanded(
+            child: Text(value, style: Theme.of(context).textTheme.bodyMedium),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PreviewFootprintPin extends StatelessWidget {
+  const _PreviewFootprintPin({
+    required this.footprint,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final Footprint footprint;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = _colorOf(footprint.type);
+    return Tooltip(
+      message: footprint.name,
+      child: GestureDetector(
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          width: selected ? 40 : 32,
+          height: selected ? 40 : 32,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: AppColors.surface,
+            shape: BoxShape.circle,
+            border: Border.all(color: color, width: selected ? 3 : 2),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.08),
+                blurRadius: 10,
+                offset: const Offset(0, 3),
+              ),
+            ],
+          ),
+          child: Icon(_iconOf(footprint.type), size: 17, color: color),
+        ),
+      ),
+    );
+  }
+
+  Color _colorOf(FootprintType type) {
+    return switch (type) {
+      FootprintType.attraction => AppColors.primary,
+      FootprintType.restaurant => AppColors.secondary,
+      FootprintType.hotel => AppColors.info,
+      FootprintType.transport => AppColors.memoryRoute,
+      FootprintType.other => AppColors.accent,
+    };
+  }
+
+  IconData _iconOf(FootprintType type) {
+    return switch (type) {
+      FootprintType.attraction => Icons.place_outlined,
+      FootprintType.restaurant => Icons.restaurant_outlined,
+      FootprintType.hotel => Icons.hotel_outlined,
+      FootprintType.transport => Icons.directions_bus_outlined,
+      FootprintType.other => Icons.bookmark_border,
+    };
+  }
+}
+
+class _PreviewMapPainter extends CustomPainter {
+  const _PreviewMapPainter({required this.points});
+
+  final List<Offset> points;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final gridPaint = Paint()
+      ..color = AppColors.divider.withValues(alpha: 0.38)
+      ..strokeWidth = 1;
+    for (var x = 32.0; x < size.width; x += 56) {
+      canvas.drawLine(Offset(x, 0), Offset(x, size.height), gridPaint);
+    }
+    for (var y = 32.0; y < size.height; y += 56) {
+      canvas.drawLine(Offset(0, y), Offset(size.width, y), gridPaint);
+    }
+
+    final areaPaint = Paint()
+      ..color = AppColors.memoryMapTint.withValues(alpha: 0.36)
+      ..style = PaintingStyle.fill;
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromLTWH(24, 76, size.width - 48, size.height - 140),
+        const Radius.circular(20),
+      ),
+      areaPaint,
+    );
+
+    if (points.length < 2) return;
+    final route = Path()..moveTo(points.first.dx, points.first.dy);
+    for (final point in points.skip(1)) {
+      route.lineTo(point.dx, point.dy);
+    }
+    final routePaint = Paint()
+      ..color = AppColors.memoryRoute
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.5
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    canvas.drawPath(route, routePaint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _PreviewMapPainter oldDelegate) {
+    return oldDelegate.points != points;
+  }
+}
+
+class _PreviewBounds {
+  const _PreviewBounds({
+    required this.minLat,
+    required this.maxLat,
+    required this.minLng,
+    required this.maxLng,
+  });
+
+  final double minLat;
+  final double maxLat;
+  final double minLng;
+  final double maxLng;
+
+  factory _PreviewBounds.from(List<Footprint> footprints) {
+    var minLat = footprints.first.lat;
+    var maxLat = footprints.first.lat;
+    var minLng = footprints.first.lng;
+    var maxLng = footprints.first.lng;
+    for (final fp in footprints.skip(1)) {
+      minLat = fp.lat < minLat ? fp.lat : minLat;
+      maxLat = fp.lat > maxLat ? fp.lat : maxLat;
+      minLng = fp.lng < minLng ? fp.lng : minLng;
+      maxLng = fp.lng > maxLng ? fp.lng : maxLng;
+    }
+    return _PreviewBounds(
+      minLat: minLat,
+      maxLat: maxLat,
+      minLng: minLng,
+      maxLng: maxLng,
+    );
+  }
+
+  Offset positionOf(Footprint footprint, Size size) {
+    const horizontalPadding = 48.0;
+    const topPadding = 104.0;
+    const bottomPadding = 112.0;
+    final drawableWidth = (size.width - horizontalPadding * 2)
+        .clamp(
+          80.0,
+          double.infinity,
+        )
+        .toDouble();
+    final drawableHeight = (size.height - topPadding - bottomPadding)
+        .clamp(
+          120.0,
+          double.infinity,
+        )
+        .toDouble();
+
+    final lngRange = (maxLng - minLng).abs();
+    final latRange = (maxLat - minLat).abs();
+    final xRatio = lngRange < 0.000001
+        ? 0.5
+        : ((footprint.lng - minLng) / lngRange).clamp(0.0, 1.0).toDouble();
+    final yRatio = latRange < 0.000001
+        ? 0.5
+        : (1 - (footprint.lat - minLat) / latRange).clamp(0.0, 1.0).toDouble();
+    return Offset(
+      horizontalPadding + drawableWidth * xRatio,
+      topPadding + drawableHeight * yRatio,
+    );
+  }
+}

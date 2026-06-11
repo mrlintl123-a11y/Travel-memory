@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  应用图标设计稿
+  尺寸：1024x1024（导出 PNG 时请按此尺寸）
+  配色：莫兰迪绿系（与 app_theme.dart 一致）
+  导出步骤（任选其一）：
+    1. 用 Figma/Sketch/Affinity 打开此 SVG，导出 1024x1024 PNG 到 assets/icons/app_icon.png
+    2. 或用命令行（需先安装 librsvg/inkscape）：
+       rsvg-convert -w 1024 -h 1024 app_icon.svg -o app_icon.png
+       inkscape app_icon.svg --export-type=png --export-width=1024 -o app_icon.png
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#A4C3A2"/>
+      <stop offset="100%" stop-color="#6B9080"/>
+    </linearGradient>
+  </defs>
+
+  <!-- 圆角矩形背景 -->
+  <rect x="0" y="0" width="1024" height="1024" rx="224" ry="224" fill="url(#bg)"/>
+
+  <!-- 圆心 -->
+  <circle cx="512" cy="512" r="320" fill="#F7F8F2" opacity="0.95"/>
+
+  <!-- 罗盘刻度 -->
+  <g stroke="#6B9080" stroke-width="6" opacity="0.4">
+    <line x1="512" y1="232" x2="512" y2="272"/>
+    <line x1="512" y1="752" x2="512" y2="792"/>
+    <line x1="232" y1="512" x2="272" y2="512"/>
+    <line x1="752" y1="512" x2="792" y2="512"/>
+  </g>
+
+  <!-- 探索图标主体 -->
+  <g transform="translate(512 512)">
+    <circle r="120" fill="none" stroke="#3A5A40" stroke-width="14"/>
+    <circle r="60" fill="#E2C275"/>
+    <!-- 指针 -->
+    <polygon points="0,-100 20,0 0,100 -20,0" fill="#3A5A40"/>
+    <circle r="14" fill="#F7F8F2"/>
+  </g>
+
+  <!-- 装饰小点 -->
+  <circle cx="280" cy="280" r="14" fill="#E2C275"/>
+  <circle cx="744" cy="280" r="10" fill="#E07A5F"/>
+  <circle cx="280" cy="744" r="10" fill="#E07A5F"/>
+  <circle cx="744" cy="744" r="14" fill="#E2C275"/>
+</svg>

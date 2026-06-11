@@ -1,0 +1,42 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../data/repositories/footprint_repository.dart';
+import '../../data/repositories/admin_settings_repository.dart';
+import '../../data/repositories/auth_repository.dart';
+import '../../data/repositories/curated_guide_repository.dart';
+import '../../data/repositories/guide_repository.dart';
+import '../../data/repositories/photo_repository.dart';
+import '../../data/repositories/trip_repository.dart';
+import '../services/database_service.dart';
+
+final databaseServiceProvider = Provider<DatabaseService>(
+  (ref) => DatabaseService.instance,
+);
+
+final tripRepositoryProvider = Provider<TripRepository>(
+  (ref) => TripRepository(ref.watch(databaseServiceProvider)),
+);
+
+final footprintRepositoryProvider = Provider<FootprintRepository>(
+  (ref) => FootprintRepository(ref.watch(databaseServiceProvider)),
+);
+
+final photoRepositoryProvider = Provider<PhotoRepository>(
+  (ref) => PhotoRepository(ref.watch(databaseServiceProvider)),
+);
+
+final guideRepositoryProvider = Provider<GuideRepository>(
+  (ref) => GuideRepository(ref.watch(databaseServiceProvider)),
+);
+
+final authRepositoryProvider = Provider<AuthRepository>(
+  (ref) => AuthRepository(ref.watch(databaseServiceProvider)),
+);
+
+final adminSettingsRepositoryProvider = Provider<AdminSettingsRepository>(
+  (ref) => AdminSettingsRepository(ref.watch(databaseServiceProvider)),
+);
+
+final curatedGuideRepositoryProvider = Provider<CuratedGuideRepository>(
+  (ref) => const CuratedGuideRepository(),
+);

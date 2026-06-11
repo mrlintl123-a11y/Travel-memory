@@ -1,0 +1,35 @@
+<!--
+  iOS Info.plist 关键权限片段
+  在 ios/Runner/Info.plist 的 <dict> 节点内合并以下 key
+  其中 AMap Key 需要在高德开放平台申请 https://lbs.amap.com/
+-->
+<plist version="1.0">
+<dict>
+    <!-- 相册 -->
+    <key>NSPhotoLibraryUsageDescription</key>
+    <string>用于导入您相册中的旅行照片并匹配 GPS 位置</string>
+    <key>NSPhotoLibraryAddUsageDescription</key>
+    <string>用于将旅行卡片保存到相册</string>
+
+    <!-- 定位 -->
+    <key>NSLocationWhenInUseUsageDescription</key>
+    <string>用于在地图上记录当前位置作为足迹点</string>
+    <key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+    <string>用于后台持续记录您的行程轨迹</string>
+
+    <!-- 相机 -->
+    <key>NSCameraUsageDescription</key>
+    <string>用于拍摄旅行照片</string>
+
+    <!-- 高德地图 Key -->
+    <key>AMapApiKey</key>
+    <string>请填入您的高德地图 API Key</string>
+
+    <!-- iOS 9+ HTTP 允许（高德瓦片图） -->
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsArbitraryLoads</key>
+        <true/>
+    </dict>
+</dict>
+</plist>
