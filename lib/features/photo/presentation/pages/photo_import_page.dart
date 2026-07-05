@@ -8,8 +8,10 @@ import 'package:photo_manager/photo_manager.dart';
 import '../../../../app/routes/route_names.dart';
 import '../../../../app/theme/app_colors.dart';
 import '../../../../core/providers/repository_providers.dart';
+import '../../../../core/services/local_image_import_service.dart';
 import '../../../../core/services/photo_service.dart';
 import '../../../../data/models/photo.dart';
+import 'photo_metadata_review_page.dart';
 
 /// 照片导入 - 选择相册照片并按 GPS 聚合
 class PhotoImportPage extends ConsumerStatefulWidget {
@@ -24,7 +26,10 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage> {
   AssetPathEntity? _selected;
   List<AssetEntity> _assets = [];
   final Set<String> _picked = {};
+  final _localImportService = const LocalImageImportService();
   bool _loading = true;
+  bool _localImporting = false;
+  bool _photoLibraryDenied = false;
 
   @override
   void initState() {
@@ -35,7 +40,10 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage> {
   Future<void> _request() async {
     final state = await PhotoService.instance.requestPermission();
     if (!state.hasAccess) {
-      setState(() => _loading = false);
+      setState(() {
+        _photoLibraryDenied = true;
+        _loading = false;
+      });
       return;
     }
     final albums = await PhotoService.instance.getAlbums();
@@ -48,6 +56,7 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage> {
       _albums = albums;
       _selected = first;
       _assets = assets;
+      _photoLibraryDenied = false;
       _loading = false;
     });
   }
@@ -106,6 +115,38 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage> {
     );
   }
 
+  Future<void> _pickLocalFiles() async {
+    await _pickLocalImages(_localImportService.pickImageFiles);
+  }
+
+  Future<void> _pickLocalFolder() async {
+    await _pickLocalImages(_localImportService.pickImageFolder);
+  }
+
+  Future<void> _pickLocalImages(
+    Future<List<LocalImageImportCandidate>> Function() loader,
+  ) async {
+    if (_localImporting) return;
+    setState(() => _localImporting = true);
+    try {
+      final candidates = await loader();
+      if (!mounted) return;
+      if (candidates.isEmpty) return;
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => PhotoMetadataReviewPage(candidates: candidates),
+        ),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('无法读取所选文件，请确认路径可访问')),
+      );
+    } finally {
+      if (mounted) setState(() => _localImporting = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_loading) {
@@ -117,14 +158,43 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage> {
     if (_albums.isEmpty) {
       return Scaffold(
         appBar: AppBar(title: const Text('导入照片')),
-        body: const Center(
-          child: Padding(
-            padding: EdgeInsets.all(32),
-            child: Text(
-              '未获得相册权限，请到系统设置中开启',
-              textAlign: TextAlign.center,
+        body: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+          children: [
+            if (_localImporting) const LinearProgressIndicator(minHeight: 2),
+            _buildLocalImportPanel(context),
+            const SizedBox(height: 16),
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: AppColors.surfaceAlt,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: AppColors.divider, width: 0.5),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(
+                    _photoLibraryDenied
+                        ? Icons.lock_outline
+                        : Icons.photo_library_outlined,
+                    color: AppColors.textSecondary,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      _photoLibraryDenied
+                          ? '未获得系统相册权限。你仍然可以用上方“本地文件”或“文件夹”从 Finder 导入图片。'
+                          : '系统相册里暂时没有可读取的照片。你可以用上方“本地文件”或“文件夹”导入图片。',
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: AppColors.textSecondary,
+                          ),
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ),
+          ],
         ),
       );
     }
@@ -140,30 +210,9 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage> {
       ),
       body: Column(
         children: [
-          Container(
-            margin: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: AppColors.memoryMapTint,
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: AppColors.divider, width: 0.5),
-            ),
-            child: Row(
-              children: [
-                const Icon(
-                  Icons.add_location_alt_outlined,
-                  color: AppColors.primary,
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    '选择带定位的照片，导入后可确认并生成地图足迹。',
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                ),
-              ],
-            ),
-          ),
+          if (_localImporting) const LinearProgressIndicator(minHeight: 2),
+          _buildLocalImportPanel(context),
+          _buildSystemAlbumHeader(context),
           SizedBox(
             height: 56,
             child: ListView.separated(
@@ -250,6 +299,95 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage> {
                 );
               },
             ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLocalImportPanel(BuildContext context) {
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: AppColors.memoryMapTint,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: AppColors.divider, width: 0.5),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(
+                Icons.folder_open_outlined,
+                color: AppColors.primary,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  '本地图片',
+                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.textPrimary,
+                      ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            '从 Finder、下载、AirDrop、外接硬盘或 iCloud Drive 选择图片，先检查 EXIF 再生成足迹。',
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: AppColors.textSecondary,
+                ),
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              OutlinedButton.icon(
+                onPressed: _localImporting ? null : _pickLocalFiles,
+                icon: const Icon(Icons.image_outlined),
+                label: const Text('选择图片文件'),
+              ),
+              OutlinedButton.icon(
+                onPressed: _localImporting ? null : _pickLocalFolder,
+                icon: const Icon(Icons.folder_open_outlined),
+                label: const Text('选择图片文件夹'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSystemAlbumHeader(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+      child: Row(
+        children: [
+          const Icon(
+            Icons.photo_library_outlined,
+            size: 18,
+            color: AppColors.primary,
+          ),
+          const SizedBox(width: 6),
+          Text(
+            '系统相册',
+            style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                  fontWeight: FontWeight.w700,
+                  color: AppColors.textPrimary,
+                ),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            '选择后点右上角导入',
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: AppColors.textTertiary,
+                ),
           ),
         ],
       ),

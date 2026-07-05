@@ -10,6 +10,10 @@ import '../../../../data/models/photo.dart';
 import '../../../../shared/widgets/empty_view.dart';
 import '../../../../shared/widgets/travel_image.dart';
 
+bool canCreatePhotoFootprint(Photo photo) {
+  return photo.hasGps && photo.takenAt != null;
+}
+
 /// 照片导入后的待确认足迹页。
 class PhotoFootprintDraftPage extends ConsumerStatefulWidget {
   const PhotoFootprintDraftPage({super.key, required this.photoIds});
@@ -54,7 +58,9 @@ class _PhotoFootprintDraftPageState
 
     for (var i = 0; i < photos.length; i++) {
       final photo = photos[i];
-      if (!_selected.contains(photo.id) || !photo.hasGps) continue;
+      if (!_selected.contains(photo.id) || !canCreatePhotoFootprint(photo)) {
+        continue;
+      }
       final name = _controllerFor(photo, i).text.trim();
       final footprint = await footprintRepo.create(
         Footprint(
@@ -65,7 +71,7 @@ class _PhotoFootprintDraftPageState
           type: FootprintType.attraction,
           note: '由旅行照片生成',
           photoIds: [photo.id],
-          visitedAt: photo.takenAt ?? DateTime.now(),
+          visitedAt: photo.takenAt!,
           createdAt: DateTime.now(),
         ),
       );
@@ -83,11 +89,14 @@ class _PhotoFootprintDraftPageState
   @override
   Widget build(BuildContext context) {
     final photoRepo = ref.watch(photoRepositoryProvider);
-    final photos = widget.photoIds
-        .map(photoRepo.getById)
-        .whereType<Photo>()
-        .where((photo) => photo.hasGps)
-        .toList();
+    final allPhotos =
+        widget.photoIds.map(photoRepo.getById).whereType<Photo>().toList();
+    final photos = allPhotos.where(canCreatePhotoFootprint).toList();
+    final missingTakenAtCount = allPhotos
+        .where((photo) => photo.hasGps && photo.takenAt == null)
+        .length;
+    final selectedCount =
+        photos.where((photo) => _selected.contains(photo.id)).length;
 
     if (photos.isEmpty) {
       return Scaffold(
@@ -95,7 +104,9 @@ class _PhotoFootprintDraftPageState
         body: EmptyView(
           icon: Icons.add_location_alt_outlined,
           title: '没有可生成足迹的照片',
-          subtitle: '带 GPS 的旅行照片会在这里等待确认',
+          subtitle: missingTakenAtCount > 0
+              ? '有 $missingTakenAtCount 张照片缺少拍摄时间，无法自动生成足迹'
+              : '带 GPS 和拍摄时间的旅行照片会在这里等待确认',
           action: FilledButton.icon(
             onPressed: () => context.go(RouteNames.photoImport),
             icon: const Icon(Icons.photo_library_outlined),
@@ -111,8 +122,8 @@ class _PhotoFootprintDraftPageState
         actions: [
           TextButton(
             onPressed:
-                _selected.isEmpty ? null : () => _createFootprints(photos),
-            child: Text('生成(${_selected.length})'),
+                selectedCount == 0 ? null : () => _createFootprints(photos),
+            child: Text('生成($selectedCount)'),
           ),
         ],
       ),
@@ -143,6 +154,32 @@ class _PhotoFootprintDraftPageState
             ),
           ),
           const SizedBox(height: 12),
+          if (missingTakenAtCount > 0) ...[
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: AppColors.warning.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: AppColors.divider, width: 0.5),
+              ),
+              child: Row(
+                children: [
+                  const Icon(
+                    Icons.schedule_outlined,
+                    color: AppColors.warning,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      '已跳过 $missingTakenAtCount 张缺少拍摄时间的照片，无法自动生成足迹。',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
           for (var i = 0; i < photos.length; i++) ...[
             _DraftPhotoCard(
               photo: photos[i],
@@ -167,6 +204,8 @@ class _PhotoFootprintDraftPageState
   }
 
   String _defaultName(Photo photo, int index) {
+    final note = photo.note?.trim();
+    if (note != null && note.isNotEmpty) return note;
     final date = photo.takenAt;
     if (date == null) return '旅行照片 ${index + 1}';
     return '${date.month}月${date.day}日的足迹';
