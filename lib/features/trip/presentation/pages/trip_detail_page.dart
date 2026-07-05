@@ -7,18 +7,195 @@ import '../../../../app/theme/app_colors.dart';
 import '../../../../core/providers/repository_providers.dart';
 import '../../../../core/utils/date_utils.dart';
 import '../../../../data/models/footprint.dart';
+import '../../../../data/models/photo.dart';
+import '../../../../data/models/trip.dart';
 import '../../../../data/models/trip_memory_palette.dart';
 import '../../../share/presentation/widgets/poster_painter.dart';
 
 /// 行程详情
-class TripDetailPage extends ConsumerWidget {
+class TripDetailPage extends ConsumerStatefulWidget {
   const TripDetailPage({super.key, required this.tripId});
   final String tripId;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<TripDetailPage> createState() => _TripDetailPageState();
+}
+
+class _TripDetailPageState extends ConsumerState<TripDetailPage> {
+  Future<void> _openFootprintPicker(
+    Trip trip,
+    List<Footprint> linkedFootprints,
+  ) async {
+    final allFootprints = ref.read(footprintRepositoryProvider).getAll()
+      ..sort(
+        (a, b) => (b.visitedAt ?? b.createdAt ?? DateTime.now()).compareTo(
+          a.visitedAt ?? a.createdAt ?? DateTime.now(),
+        ),
+      );
+    if (allFootprints.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('还没有可添加的足迹')),
+      );
+      return;
+    }
+
+    final linkedIds = linkedFootprints.map((item) => item.id).toSet();
+    final selectedIds = <String>{};
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (sheetContext) {
+        return StatefulBuilder(
+          builder: (context, setSheetState) {
+            return SafeArea(
+              child: ListView(
+                shrinkWrap: true,
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+                children: [
+                  Row(
+                    children: [
+                      const Icon(
+                        Icons.add_location_alt_outlined,
+                        color: AppColors.primary,
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        '添加足迹',
+                        style: Theme.of(context).textTheme.titleLarge,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    '已在当前行程中的足迹会保持已添加状态，不会重复写入。',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                  const SizedBox(height: 12),
+                  for (final footprint in allFootprints)
+                    CheckboxListTile(
+                      contentPadding: EdgeInsets.zero,
+                      value: linkedIds.contains(footprint.id) ||
+                          selectedIds.contains(footprint.id),
+                      onChanged: linkedIds.contains(footprint.id)
+                          ? null
+                          : (checked) {
+                              setSheetState(() {
+                                if (checked ?? false) {
+                                  selectedIds.add(footprint.id);
+                                } else {
+                                  selectedIds.remove(footprint.id);
+                                }
+                              });
+                            },
+                      title: Text(footprint.name),
+                      subtitle: Text(
+                        linkedIds.contains(footprint.id)
+                            ? '已添加'
+                            : footprint.tripId != null &&
+                                    footprint.tripId != trip.id
+                                ? '已在其他行程，保存后会移动到这里'
+                                : [
+                                    if (footprint.city != null) footprint.city,
+                                    if (footprint.visitedAt != null)
+                                      AppDateUtils.formatDate(
+                                        footprint.visitedAt!,
+                                      ),
+                                  ].join(' · '),
+                      ),
+                    ),
+                  const SizedBox(height: 12),
+                  FilledButton.icon(
+                    onPressed: selectedIds.isEmpty
+                        ? null
+                        : () async {
+                            await ref
+                                .read(tripRepositoryProvider)
+                                .addFootprints(trip.id, selectedIds);
+                            ref.invalidate(tripRepositoryProvider);
+                            ref.invalidate(footprintRepositoryProvider);
+                            if (mounted) setState(() {});
+                            if (sheetContext.mounted) {
+                              Navigator.pop(sheetContext);
+                            }
+                            if (!mounted) return;
+                            ScaffoldMessenger.of(this.context).showSnackBar(
+                              SnackBar(
+                                content: Text('已添加 ${selectedIds.length} 个足迹'),
+                              ),
+                            );
+                          },
+                    icon: const Icon(Icons.check),
+                    label: Text('添加 ${selectedIds.length} 个足迹'),
+                  ),
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Future<void> _deleteTrip(Trip trip) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('删除行程'),
+        content: const Text('删除行程不会删除其中的足迹，但会清除足迹与该行程的关联。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('删除'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    await ref.read(tripRepositoryProvider).delete(trip.id);
+    ref.invalidate(tripRepositoryProvider);
+    ref.invalidate(footprintRepositoryProvider);
+    if (!mounted) return;
+    context.go(RouteNames.trip);
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('行程已删除，足迹仍保留')),
+    );
+  }
+
+  List<Photo> _photosForTrip(List<Footprint> footprints, List<Photo> photos) {
+    final footprintIds = footprints.map((item) => item.id).toSet();
+    final photoById = {for (final photo in photos) photo.id: photo};
+    final result = <String, Photo>{};
+    for (final footprint in footprints) {
+      for (final photoId in footprint.photoIds) {
+        final photo = photoById[photoId];
+        if (photo != null) result[photo.id] = photo;
+      }
+    }
+    for (final photo in photos) {
+      if (photo.tripId == widget.tripId ||
+          (photo.footprintId != null &&
+              footprintIds.contains(photo.footprintId))) {
+        result[photo.id] = photo;
+      }
+    }
+    final list = result.values.toList();
+    list.sort(
+      (a, b) => (b.takenAt ?? DateTime(1970)).compareTo(
+        a.takenAt ?? DateTime(1970),
+      ),
+    );
+    return list;
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final repo = ref.watch(tripRepositoryProvider);
-    final trip = repo.getById(tripId);
+    final trip = repo.getById(widget.tripId);
 
     if (trip == null) {
       return Scaffold(
@@ -28,7 +205,11 @@ class TripDetailPage extends ConsumerWidget {
     }
 
     final fpRepo = ref.watch(footprintRepositoryProvider);
-    final fps = fpRepo.getByTrip(tripId);
+    final fps = fpRepo.getByTrip(widget.tripId);
+    final tripPhotos = _photosForTrip(
+      fps,
+      ref.watch(photoRepositoryProvider).getAll(),
+    );
     final palette = trip.memoryPalette;
 
     return Scaffold(
@@ -36,11 +217,33 @@ class TripDetailPage extends ConsumerWidget {
         title: Text(trip.title),
         actions: [
           IconButton(
+            icon: const Icon(Icons.edit_outlined),
+            tooltip: '编辑行程',
+            onPressed: () async {
+              await context.push(RouteNames.tripEdit, extra: trip.id);
+              if (!mounted) return;
+              ref.invalidate(tripRepositoryProvider);
+              setState(() {});
+            },
+          ),
+          IconButton(
+            icon: const Icon(Icons.delete_outline),
+            tooltip: '删除行程',
+            onPressed: () => _deleteTrip(trip),
+          ),
+          IconButton(
             icon: const Icon(Icons.share_outlined),
             onPressed: () {
               context.push(
                 RouteNames.sharePreview,
-                extra: TripPosterData(trip, footprintCount: fps.length),
+                extra: TripPosterData(
+                  trip,
+                  footprintCount: fps.length,
+                  photos: [
+                    for (final photo in tripPhotos.take(6))
+                      TripPosterPhoto.fromPhoto(photo),
+                  ],
+                ),
               );
             },
           ),
@@ -76,9 +279,10 @@ class TripDetailPage extends ConsumerWidget {
                 style: Theme.of(context).textTheme.titleMedium,
               ),
               const Spacer(),
-              Text(
-                '按回忆路线排列',
-                style: Theme.of(context).textTheme.bodySmall,
+              TextButton.icon(
+                onPressed: () => _openFootprintPicker(trip, fps),
+                icon: const Icon(Icons.add_location_alt_outlined, size: 18),
+                label: const Text('添加足迹'),
               ),
             ],
           ),

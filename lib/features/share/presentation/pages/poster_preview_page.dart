@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -29,12 +30,77 @@ class PosterPreviewPage extends ConsumerStatefulWidget {
 class _PosterPreviewPageState extends ConsumerState<PosterPreviewPage> {
   final _globalKey = GlobalKey();
   late PosterTemplate _template;
+  late PosterData _paintData;
   bool _saving = false;
 
   @override
   void initState() {
     super.initState();
     _template = widget.initialTemplate;
+    _paintData = widget.data;
+    _resolveTripPhotos();
+  }
+
+  @override
+  void didUpdateWidget(covariant PosterPreviewPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.data == widget.data) return;
+    _disposePosterImages(_paintData);
+    _paintData = widget.data;
+    _resolveTripPhotos();
+  }
+
+  @override
+  void dispose() {
+    _disposePosterImages(_paintData);
+    super.dispose();
+  }
+
+  Future<void> _resolveTripPhotos() async {
+    final data = widget.data;
+    if (data is! TripPosterData || data.photos.isEmpty) return;
+    final decoded = <TripPosterPhoto>[];
+    for (final photo in data.photos.take(6)) {
+      final image = await _loadPosterPhoto(photo.path);
+      if (!mounted) {
+        image?.dispose();
+        return;
+      }
+      decoded.add(image == null ? photo : photo.copyWith(image: image));
+    }
+    if (!mounted) return;
+    _disposePosterImages(_paintData);
+    setState(() {
+      _paintData = TripPosterData(
+        data.trip,
+        footprintCount: data.footprintCount,
+        photos: decoded,
+      );
+    });
+  }
+
+  Future<ui.Image?> _loadPosterPhoto(String path) async {
+    if (path.trim().isEmpty || path.startsWith('http')) return null;
+    try {
+      final file = File(path);
+      if (!file.existsSync()) return null;
+      return _decodeImage(await file.readAsBytes());
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<ui.Image> _decodeImage(Uint8List bytes) async {
+    final codec = await ui.instantiateImageCodec(bytes);
+    final frame = await codec.getNextFrame();
+    return frame.image;
+  }
+
+  void _disposePosterImages(PosterData data) {
+    if (data is! TripPosterData) return;
+    for (final photo in data.photos) {
+      photo.image?.dispose();
+    }
   }
 
   /// 把 RepaintBoundary 渲染成 PNG File
@@ -132,7 +198,7 @@ class _PosterPreviewPageState extends ConsumerState<PosterPreviewPage> {
                       key: _globalKey,
                       child: CustomPaint(
                         painter: PosterPainter(
-                          data: widget.data,
+                          data: _paintData,
                           template: _template,
                         ),
                         child: const SizedBox.expand(),
@@ -147,7 +213,7 @@ class _PosterPreviewPageState extends ConsumerState<PosterPreviewPage> {
           // 模板选择
           _TemplateSelector(
             current: _template,
-            data: widget.data,
+            data: _paintData,
             onChanged: (t) => setState(() => _template = t),
           ),
 

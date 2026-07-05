@@ -17,6 +17,7 @@ import '../../../../data/models/footprint.dart';
 import '../../../../shared/widgets/empty_view.dart';
 import '../providers/map_providers.dart';
 import '../widgets/footprint_info_card.dart';
+import '../widgets/poi_search_sheet.dart';
 
 /// 地图首页
 ///
@@ -56,7 +57,7 @@ class MapPage extends ConsumerWidget {
   }
 }
 
-class _MapScaffold extends StatelessWidget {
+class _MapScaffold extends StatefulWidget {
   const _MapScaffold({
     required this.footprints,
     required this.selectedId,
@@ -74,11 +75,53 @@ class _MapScaffold extends StatelessWidget {
   final bool showOnlineMap;
 
   @override
+  State<_MapScaffold> createState() => _MapScaffoldState();
+}
+
+class _MapScaffoldState extends State<_MapScaffold> {
+  final _onlineMapKey = GlobalKey<_OnlineFootprintMapState>();
+
+  Future<void> _openPoiSearch() async {
+    final selection = await showModalBottomSheet<PoiSearchSelection>(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => const PoiSearchSheet(),
+    );
+    if (!mounted || selection == null) return;
+
+    final result = selection.result;
+    if (selection.action == PoiSearchAction.create) {
+      await context.push(
+        RouteNames.footprintCreate,
+        extra: {
+          'lat': result.lat,
+          'lng': result.lng,
+          'name': result.name,
+        },
+      );
+      return;
+    }
+
+    if (widget.showOnlineMap) {
+      _onlineMapKey.currentState?.focusPoi(result);
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('当前为足迹预览地图，已选择「${result.name}」')),
+      );
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
         title: const Text('地图'),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.search),
+            onPressed: _openPoiSearch,
+            tooltip: '搜索地点',
+          ),
           IconButton(
             icon: const Icon(Icons.layers_outlined),
             onPressed: () => context.push(RouteNames.mapReadiness),
@@ -99,31 +142,32 @@ class _MapScaffold extends StatelessWidget {
       body: Stack(
         children: [
           Positioned.fill(
-            child: showOnlineMap
+            child: widget.showOnlineMap
                 ? _OnlineFootprintMap(
-                    footprints: footprints,
-                    selectedId: selectedId,
-                    onSelect: onSelect,
-                    notice: notice,
+                    key: _onlineMapKey,
+                    footprints: widget.footprints,
+                    selectedId: widget.selectedId,
+                    onSelect: widget.onSelect,
+                    notice: widget.notice,
                   )
                 : _FootprintPreviewMap(
-                    footprints: footprints,
-                    selectedId: selectedId,
-                    onSelect: onSelect,
-                    notice: notice,
+                    footprints: widget.footprints,
+                    selectedId: widget.selectedId,
+                    onSelect: widget.onSelect,
+                    notice: widget.notice,
                   ),
           ),
           Positioned(
             right: 12,
             top: 76,
             child: _MapToolTray(
-              footprints: footprints,
-              settings: settings,
+              footprints: widget.footprints,
+              settings: widget.settings,
             ),
           ),
           Positioned(
             right: 12,
-            bottom: selectedId != null ? 200 : 54,
+            bottom: widget.selectedId != null ? 200 : 54,
             child: FloatingActionButton(
               heroTag: 'map_add',
               backgroundColor: AppColors.primary,
@@ -132,12 +176,12 @@ class _MapScaffold extends StatelessWidget {
               child: const Icon(Icons.add_location_alt_outlined),
             ),
           ),
-          if (selectedId != null)
+          if (widget.selectedId != null)
             Positioned(
               left: 0,
               right: 0,
               bottom: 0,
-              child: FootprintInfoCard(footprintId: selectedId!),
+              child: FootprintInfoCard(footprintId: widget.selectedId!),
             ),
         ],
       ),
@@ -147,6 +191,7 @@ class _MapScaffold extends StatelessWidget {
 
 class _OnlineFootprintMap extends StatefulWidget {
   const _OnlineFootprintMap({
+    super.key,
     required this.footprints,
     required this.selectedId,
     required this.onSelect,
@@ -173,6 +218,7 @@ class _OnlineFootprintMapState extends State<_OnlineFootprintMap> {
   var _tileSourceIndex = 0;
   var _showTileError = false;
   LatLng? _currentLocation;
+  PoiSearchResult? _selectedPoi;
 
   List<String> get _tileSources {
     final values = <String>[
@@ -252,6 +298,17 @@ class _OnlineFootprintMapState extends State<_OnlineFootprintMap> {
       ),
     );
     return items;
+  }
+
+  void focusPoi(PoiSearchResult poi) {
+    final point = LatLng(poi.lat, poi.lng);
+    setState(() {
+      _selectedPoi = poi;
+    });
+    widget.onSelect(null);
+    if (_mapReady) {
+      _mapController.move(point, 15);
+    }
   }
 
   CameraFit? _initialFit() {
@@ -445,7 +502,12 @@ class _OnlineFootprintMapState extends State<_OnlineFootprintMap> {
                 setState(() => _mapReady = true);
                 _startTileWatchdog();
               },
-              onTap: (_, __) => widget.onSelect(null),
+              onTap: (_, __) {
+                widget.onSelect(null);
+                if (_selectedPoi != null) {
+                  setState(() => _selectedPoi = null);
+                }
+              },
               onSecondaryTap: (_, point) => _showCreateSheet(point),
               onLongPress: (_, point) => _showCreateSheet(point),
             ),
@@ -500,6 +562,13 @@ class _OnlineFootprintMapState extends State<_OnlineFootprintMap> {
                       height: 28,
                       child: const _CurrentLocationMarker(),
                     ),
+                  if (_selectedPoi != null)
+                    Marker(
+                      point: LatLng(_selectedPoi!.lat, _selectedPoi!.lng),
+                      width: 44,
+                      height: 44,
+                      child: const _PoiSearchMarker(),
+                    ),
                 ],
               ),
               RichAttributionWidget(
@@ -537,7 +606,7 @@ class _OnlineFootprintMapState extends State<_OnlineFootprintMap> {
             onLocate: _locateMe,
           ),
         ),
-        if (_validFootprints.isEmpty)
+        if (_validFootprints.isEmpty && _selectedPoi == null)
           const Positioned(
             left: 16,
             right: 84,
@@ -551,7 +620,113 @@ class _OnlineFootprintMapState extends State<_OnlineFootprintMap> {
             bottom: _validFootprints.isEmpty ? 152 : 34,
             child: _TileErrorBanner(onRetry: _retryTiles),
           ),
+        if (_selectedPoi != null)
+          Positioned(
+            left: 16,
+            right: 84,
+            bottom: _showTileError ? 112 : 34,
+            child: _PoiSearchCard(
+              poi: _selectedPoi!,
+              onCreate: () => context.push(
+                RouteNames.footprintCreate,
+                extra: {
+                  'lat': _selectedPoi!.lat,
+                  'lng': _selectedPoi!.lng,
+                  'name': _selectedPoi!.name,
+                },
+              ),
+              onClose: () => setState(() => _selectedPoi = null),
+            ),
+          ),
       ],
+    );
+  }
+}
+
+class _PoiSearchMarker extends StatelessWidget {
+  const _PoiSearchMarker();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        shape: BoxShape.circle,
+        border: Border.all(color: AppColors.accent, width: 3),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.12),
+            blurRadius: 12,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: const Icon(
+        Icons.travel_explore,
+        color: AppColors.accent,
+        size: 22,
+      ),
+    );
+  }
+}
+
+class _PoiSearchCard extends StatelessWidget {
+  const _PoiSearchCard({
+    required this.poi,
+    required this.onCreate,
+    required this.onClose,
+  });
+
+  final PoiSearchResult poi;
+  final VoidCallback onCreate;
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: AppColors.surface,
+      borderRadius: BorderRadius.circular(8),
+      elevation: 2,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
+        child: Row(
+          children: [
+            const Icon(Icons.travel_explore, color: AppColors.accent),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    poi.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    poi.address,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ],
+              ),
+            ),
+            IconButton(
+              onPressed: onCreate,
+              icon: const Icon(Icons.add_location_alt_outlined),
+              tooltip: '创建足迹',
+            ),
+            IconButton(
+              onPressed: onClose,
+              icon: const Icon(Icons.close),
+              tooltip: '关闭',
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

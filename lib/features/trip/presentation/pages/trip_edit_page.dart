@@ -22,11 +22,32 @@ class _TripEditPageState extends ConsumerState<TripEditPage> {
   final _descCtrl = TextEditingController();
   final _destCtrl = TextEditingController();
   final _budgetCtrl = TextEditingController();
+  Trip? _existingTrip;
   DateTime _start = DateTime.now();
   DateTime _end = DateTime.now().add(const Duration(days: 2));
   TripStatus _status = TripStatus.planning;
   TripMemoryPalette _memoryPalette = TripMemoryPalette.defaultPalette;
   final List<String> _destinations = [];
+
+  bool get _isEditing => _existingTrip != null;
+
+  @override
+  void initState() {
+    super.initState();
+    final tripId = widget.tripId;
+    if (tripId == null) return;
+    final trip = ref.read(tripRepositoryProvider).getById(tripId);
+    if (trip == null) return;
+    _existingTrip = trip;
+    _titleCtrl.text = trip.title;
+    _descCtrl.text = trip.description ?? '';
+    _budgetCtrl.text = trip.budget == null ? '' : trip.budget.toString();
+    _start = trip.startDate;
+    _end = trip.endDate;
+    _status = trip.status;
+    _memoryPalette = trip.memoryPalette;
+    _destinations.addAll(trip.destinations);
+  }
 
   @override
   void dispose() {
@@ -45,19 +66,31 @@ class _TripEditPageState extends ConsumerState<TripEditPage> {
       return;
     }
     final repo = ref.read(tripRepositoryProvider);
-    await repo.create(
-      Trip(
-        id: widget.tripId ?? '',
-        title: _titleCtrl.text.trim(),
-        startDate: _start,
-        endDate: _end,
-        description: _descCtrl.text.trim(),
-        destinations: _destinations,
-        status: _status,
-        budget: double.tryParse(_budgetCtrl.text),
-        memoryPalette: _memoryPalette,
-      ),
+    final description = _descCtrl.text.trim();
+    final budget = double.tryParse(_budgetCtrl.text);
+    final base = _existingTrip;
+    final trip = Trip(
+      id: base?.id ?? '',
+      title: _titleCtrl.text.trim(),
+      startDate: _start,
+      endDate: _end,
+      cover: base?.cover,
+      description: description.isEmpty ? null : description,
+      destinations: List<String>.from(_destinations),
+      footprintIds: base?.footprintIds ?? const [],
+      guideId: base?.guideId,
+      status: _status,
+      budget: budget,
+      currency: base?.currency ?? 'CNY',
+      memoryPalette: _memoryPalette,
+      createdAt: base?.createdAt,
     );
+    if (base == null) {
+      await repo.create(trip);
+    } else {
+      await repo.update(trip);
+    }
+    ref.invalidate(tripRepositoryProvider);
     if (mounted) context.pop();
   }
 
@@ -80,7 +113,7 @@ class _TripEditPageState extends ConsumerState<TripEditPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('新建行程'),
+        title: Text(_isEditing ? '编辑行程' : '新建行程'),
         actions: [
           TextButton(onPressed: _save, child: const Text('保存')),
         ],

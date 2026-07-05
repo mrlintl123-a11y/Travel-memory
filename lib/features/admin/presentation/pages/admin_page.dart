@@ -6,6 +6,10 @@ import '../../../../app/theme/app_colors.dart';
 import '../../../../core/constants/app_constants.dart';
 import '../../../../core/providers/repository_providers.dart';
 import '../../../../data/models/admin_settings.dart';
+import '../../../../data/models/footprint.dart';
+import '../../../../data/models/guide.dart';
+import '../../../../data/models/photo.dart';
+import '../../../../data/models/trip.dart';
 
 class AdminPage extends ConsumerStatefulWidget {
   const AdminPage({super.key});
@@ -119,6 +123,13 @@ class _AdminPageState extends ConsumerState<AdminPage> {
   Widget build(BuildContext context) {
     final repo = ref.watch(adminSettingsRepositoryProvider);
     final settings = _settings ?? repo.get();
+    final stats = _LocalDataStats.from(
+      trips: ref.watch(tripRepositoryProvider).getAll(),
+      footprints: ref.watch(footprintRepositoryProvider).getAll(),
+      photos: ref.watch(photoRepositoryProvider).getAll(),
+      guides: ref.watch(guideRepositoryProvider).getAll(),
+      settings: settings,
+    );
     if (_accountController.text.isEmpty) {
       _accountController.text = settings.adminAccount;
     }
@@ -134,6 +145,7 @@ class _AdminPageState extends ConsumerState<AdminPage> {
           : settings.hasPasscode
               ? _AdminConsole(
                   settings: settings,
+                  stats: stats,
                   onMapModeChanged: _setMapMode,
                   onGuideFeedChanged: _setCuratedGuideFeedEnabled,
                   onOfflinePackRegistered: _registerOfflinePack,
@@ -145,6 +157,66 @@ class _AdminPageState extends ConsumerState<AdminPage> {
                   confirmController: _confirmController,
                   onSubmit: _setPasscode,
                 ),
+    );
+  }
+}
+
+class _LocalDataStats {
+  const _LocalDataStats({
+    required this.tripCount,
+    required this.footprintCount,
+    required this.photoCount,
+    required this.guideCount,
+    required this.offlinePackCount,
+    required this.mapModeLabel,
+    required this.curatedGuideFeedLabel,
+    required this.recentUpdatedAt,
+  });
+
+  final int tripCount;
+  final int footprintCount;
+  final int photoCount;
+  final int guideCount;
+  final int offlinePackCount;
+  final String mapModeLabel;
+  final String curatedGuideFeedLabel;
+  final DateTime? recentUpdatedAt;
+
+  factory _LocalDataStats.from({
+    required List<Trip> trips,
+    required List<Footprint> footprints,
+    required List<Photo> photos,
+    required List<Guide> guides,
+    required AdminSettings settings,
+  }) {
+    final timestamps = <DateTime>[
+      if (settings.updatedAt != null) settings.updatedAt!,
+      if (settings.offlinePackCheckedAt != null) settings.offlinePackCheckedAt!,
+      for (final item in trips) ...[
+        if (item.updatedAt != null) item.updatedAt!,
+        if (item.createdAt != null) item.createdAt!,
+      ],
+      for (final item in footprints) ...[
+        if (item.visitedAt != null) item.visitedAt!,
+        if (item.createdAt != null) item.createdAt!,
+      ],
+      for (final item in photos)
+        if (item.takenAt != null) item.takenAt!,
+      for (final item in guides) ...[
+        if (item.updatedAt != null) item.updatedAt!,
+        if (item.createdAt != null) item.createdAt!,
+      ],
+    ];
+    timestamps.sort((a, b) => b.compareTo(a));
+    return _LocalDataStats(
+      tripCount: trips.length,
+      footprintCount: footprints.length,
+      photoCount: photos.length,
+      guideCount: guides.length,
+      offlinePackCount: settings.hasOfflinePack ? 1 : 0,
+      mapModeLabel: settings.mapMode.label,
+      curatedGuideFeedLabel: settings.curatedGuideFeedEnabled ? '已开启' : '已关闭',
+      recentUpdatedAt: timestamps.isEmpty ? null : timestamps.first,
     );
   }
 }
@@ -289,6 +361,7 @@ class _AdminAuthShell extends StatelessWidget {
 class _AdminConsole extends StatelessWidget {
   const _AdminConsole({
     required this.settings,
+    required this.stats,
     required this.onMapModeChanged,
     required this.onGuideFeedChanged,
     required this.onOfflinePackRegistered,
@@ -296,6 +369,7 @@ class _AdminConsole extends StatelessWidget {
   });
 
   final AdminSettings settings;
+  final _LocalDataStats stats;
   final Future<void> Function(MapDisplayMode mode) onMapModeChanged;
   final Future<void> Function(bool enabled) onGuideFeedChanged;
   final Future<void> Function(
@@ -312,6 +386,9 @@ class _AdminConsole extends StatelessWidget {
       padding: const EdgeInsets.all(16),
       children: [
         const _PrivacyNotice(),
+        const SizedBox(height: 16),
+        const _SectionTitle('本地数据诊断'),
+        _LocalDataDiagnosticsPanel(stats: stats),
         const SizedBox(height: 16),
         const _SectionTitle('地图模式'),
         for (final mode in MapDisplayMode.values)
@@ -354,8 +431,109 @@ class _AdminConsole extends StatelessWidget {
           value: AppConstants.hasAmapKey ? '已配置' : '未配置',
         ),
         const _StatusRow(label: '账号模式', value: '本地优先'),
-        const _StatusRow(label: '管理员权限', value: '不读取用户私人数据'),
+        const _StatusRow(label: '管理员权限', value: '仅显示数量和功能状态'),
       ],
+    );
+  }
+}
+
+class _LocalDataDiagnosticsPanel extends StatelessWidget {
+  const _LocalDataDiagnosticsPanel({required this.stats});
+
+  final _LocalDataStats stats;
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          children: [
+            _DiagnosticRow(
+              icon: Icons.photo_album_outlined,
+              label: '行程',
+              value: '${stats.tripCount}',
+            ),
+            _DiagnosticRow(
+              icon: Icons.add_location_alt_outlined,
+              label: '足迹',
+              value: '${stats.footprintCount}',
+            ),
+            _DiagnosticRow(
+              icon: Icons.photo_library_outlined,
+              label: '照片',
+              value: '${stats.photoCount}',
+            ),
+            _DiagnosticRow(
+              icon: Icons.menu_book_outlined,
+              label: '攻略',
+              value: '${stats.guideCount}',
+            ),
+            _DiagnosticRow(
+              icon: Icons.offline_pin_outlined,
+              label: '离线包登记',
+              value: '${stats.offlinePackCount}',
+            ),
+            _DiagnosticRow(
+              icon: Icons.map_outlined,
+              label: '地图模式',
+              value: stats.mapModeLabel,
+            ),
+            _DiagnosticRow(
+              icon: Icons.dynamic_feed_outlined,
+              label: '精选攻略',
+              value: stats.curatedGuideFeedLabel,
+            ),
+            _DiagnosticRow(
+              icon: Icons.update_outlined,
+              label: '最近更新时间',
+              value: stats.recentUpdatedAt == null
+                  ? '暂无可用记录'
+                  : _formatDateTime(stats.recentUpdatedAt!),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  String _formatDateTime(DateTime value) {
+    final local = value.toLocal();
+    String two(int item) => item.toString().padLeft(2, '0');
+    return '${local.year}-${two(local.month)}-${two(local.day)} '
+        '${two(local.hour)}:${two(local.minute)}';
+  }
+}
+
+class _DiagnosticRow extends StatelessWidget {
+  const _DiagnosticRow({
+    required this.icon,
+    required this.label,
+    required this.value,
+  });
+
+  final IconData icon;
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 7),
+      child: Row(
+        children: [
+          Icon(icon, color: AppColors.primary, size: 18),
+          const SizedBox(width: 10),
+          Expanded(child: Text(label)),
+          Text(
+            value,
+            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                  color: AppColors.primary,
+                  fontWeight: FontWeight.w700,
+                ),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -721,7 +899,7 @@ class _PrivacyNotice extends StatelessWidget {
           const SizedBox(width: 10),
           Expanded(
             child: Text(
-              '维护模式只管理功能开关、地图模式、攻略内容源和诊断状态；不提供用户列表，也不读取照片、足迹、行程或攻略内容。',
+              '维护模式只管理功能开关、地图模式、攻略内容源和诊断状态；不提供用户列表，也不读取照片内容或攻略正文。',
               style: Theme.of(context).textTheme.bodySmall,
             ),
           ),

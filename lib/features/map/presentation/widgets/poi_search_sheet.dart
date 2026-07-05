@@ -1,8 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
 
-import '../../../../app/routes/route_names.dart';
 import '../../../../app/theme/app_colors.dart';
 
 /// POI 搜索弹窗
@@ -17,7 +15,7 @@ class PoiSearchSheet extends ConsumerStatefulWidget {
 
 class _PoiSearchSheetState extends ConsumerState<PoiSearchSheet> {
   final _ctrl = TextEditingController();
-  List<_PoiItem> _results = [];
+  List<PoiSearchResult> _results = [];
 
   @override
   void dispose() {
@@ -29,15 +27,21 @@ class _PoiSearchSheetState extends ConsumerState<PoiSearchSheet> {
     setState(() => _results = _mockSearch(q));
   }
 
-  void _onPick(_PoiItem item) {
-    Navigator.of(context).pop();
-    context.push(
-      RouteNames.footprintCreate,
-      extra: {
-        'lat': item.lat,
-        'lng': item.lng,
-        'name': item.name,
-      },
+  void _onLocate(PoiSearchResult item) {
+    Navigator.of(context).pop(
+      PoiSearchSelection(
+        result: item,
+        action: PoiSearchAction.locate,
+      ),
+    );
+  }
+
+  void _onCreate(PoiSearchResult item) {
+    Navigator.of(context).pop(
+      PoiSearchSelection(
+        result: item,
+        action: PoiSearchAction.create,
+      ),
     );
   }
 
@@ -114,12 +118,15 @@ class _PoiSearchSheetState extends ConsumerState<PoiSearchSheet> {
                                 item.address,
                                 style: Theme.of(context).textTheme.bodySmall,
                               ),
-                              trailing: const Icon(
-                                Icons.north_east,
-                                size: 16,
-                                color: AppColors.textTertiary,
+                              trailing: IconButton(
+                                icon: const Icon(
+                                  Icons.add_location_alt_outlined,
+                                ),
+                                color: AppColors.primary,
+                                tooltip: '创建足迹',
+                                onPressed: () => _onCreate(item),
                               ),
-                              onTap: () => _onPick(item),
+                              onTap: () => _onLocate(item),
                             );
                           },
                         ),
@@ -171,9 +178,24 @@ class _EmptyState extends StatelessWidget {
   }
 }
 
+enum PoiSearchAction {
+  locate,
+  create,
+}
+
+class PoiSearchSelection {
+  const PoiSearchSelection({
+    required this.result,
+    required this.action,
+  });
+
+  final PoiSearchResult result;
+  final PoiSearchAction action;
+}
+
 /// 搜索结果项
-class _PoiItem {
-  const _PoiItem({
+class PoiSearchResult {
+  const PoiSearchResult({
     required this.name,
     required this.address,
     required this.lat,
@@ -187,64 +209,64 @@ class _PoiItem {
 
 /// Mock 搜索数据
 /// TODO: v0.4 替换为高德 POI 搜索 API
-List<_PoiItem> _mockSearch(String q) {
+List<PoiSearchResult> _mockSearch(String q) {
   if (q.trim().isEmpty) return [];
-  final all = <_PoiItem>[
-    const _PoiItem(
+  final all = <PoiSearchResult>[
+    const PoiSearchResult(
       name: '西湖',
       address: '浙江省杭州市西湖区龙井路1号',
       lat: 30.242842,
       lng: 120.151506,
     ),
-    const _PoiItem(
+    const PoiSearchResult(
       name: '灵隐寺',
       address: '浙江省杭州市西湖区灵隐路法云弄1号',
       lat: 30.240867,
       lng: 120.099758,
     ),
-    const _PoiItem(
+    const PoiSearchResult(
       name: '故宫博物院',
       address: '北京市东城区景山前街4号',
       lat: 39.916345,
       lng: 116.397155,
     ),
-    const _PoiItem(
+    const PoiSearchResult(
       name: '外滩',
       address: '上海市黄浦区中山东一路',
       lat: 31.240357,
       lng: 121.490592,
     ),
-    const _PoiItem(
+    const PoiSearchResult(
       name: '东方明珠',
       address: '上海市浦东新区世纪大道1号',
       lat: 31.239673,
       lng: 121.499763,
     ),
-    const _PoiItem(
+    const PoiSearchResult(
       name: '成都大熊猫繁育研究基地',
       address: '四川省成都市成华区熊猫大道1375号',
       lat: 30.735358,
       lng: 104.143875,
     ),
-    const _PoiItem(
+    const PoiSearchResult(
       name: '宽窄巷子',
       address: '四川省成都市青羊区金河路口',
       lat: 30.674263,
       lng: 104.061377,
     ),
-    const _PoiItem(
+    const PoiSearchResult(
       name: '大理古城',
       address: '云南省大理白族自治州大理市',
       lat: 25.694767,
       lng: 100.165867,
     ),
-    const _PoiItem(
+    const PoiSearchResult(
       name: '丽江古城',
       address: '云南省丽江市古城区光义街',
       lat: 26.872108,
       lng: 100.233025,
     ),
-    const _PoiItem(
+    const PoiSearchResult(
       name: '鼓浪屿',
       address: '福建省厦门市思明区鼓浪屿',
       lat: 24.448433,

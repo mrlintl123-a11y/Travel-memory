@@ -120,7 +120,10 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: RouteNames.tripEdit,
         name: 'tripEdit',
-        builder: (context, state) => const TripEditPage(),
+        builder: (context, state) {
+          final extra = state.extra;
+          return TripEditPage(tripId: extra is String ? extra : null);
+        },
       ),
 
       // 足迹
@@ -140,9 +143,16 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           double? lng;
           String? name;
           if (extra is Map) {
+            final footprintId = extra['footprintId'] as String?;
             lat = (extra['lat'] as num?)?.toDouble();
             lng = (extra['lng'] as num?)?.toDouble();
             name = extra['name'] as String?;
+            return FootprintCreatePage(
+              footprintId: footprintId,
+              initialLat: lat,
+              initialLng: lng,
+              initialName: name,
+            );
           }
           return FootprintCreatePage(
             initialLat: lat,
@@ -200,7 +210,10 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: RouteNames.guideEdit,
         name: 'guideEdit',
-        builder: (context, state) => const GuideEditPage(),
+        builder: (context, state) {
+          final extra = state.extra;
+          return GuideEditPage(guideId: extra is String ? extra : null);
+        },
       ),
 
       // 分享

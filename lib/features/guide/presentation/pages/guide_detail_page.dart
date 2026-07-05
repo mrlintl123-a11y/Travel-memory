@@ -11,6 +11,34 @@ class GuideDetailPage extends ConsumerWidget {
   const GuideDetailPage({super.key, required this.guideId});
   final String guideId;
 
+  Future<void> _deleteGuide(BuildContext context, WidgetRef ref) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('删除攻略'),
+        content: const Text('删除后只会移除你的本地攻略，不会影响发现页精选攻略摘要。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('删除'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    await ref.read(guideRepositoryProvider).delete(guideId);
+    ref.invalidate(guideRepositoryProvider);
+    if (!context.mounted) return;
+    context.go(RouteNames.guideList);
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('攻略已删除')),
+    );
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final repo = ref.watch(guideRepositoryProvider);
@@ -27,6 +55,19 @@ class GuideDetailPage extends ConsumerWidget {
       appBar: AppBar(
         title: const Text('攻略'),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.edit_outlined),
+            tooltip: '编辑攻略',
+            onPressed: () async {
+              await context.push(RouteNames.guideEdit, extra: guide.id);
+              ref.invalidate(guideRepositoryProvider);
+            },
+          ),
+          IconButton(
+            icon: const Icon(Icons.delete_outline),
+            tooltip: '删除攻略',
+            onPressed: () => _deleteGuide(context, ref),
+          ),
           IconButton(
             icon: const Icon(Icons.share_outlined),
             onPressed: () {

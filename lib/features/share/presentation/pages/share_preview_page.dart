@@ -15,12 +15,23 @@ class SharePreviewPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (data != null) {
-      return PosterPreviewPage(data: data!);
+      return PosterPreviewPage(
+        data: data!,
+        initialTemplate: _templateFor(data!),
+      );
     }
     return Scaffold(
       appBar: AppBar(title: const Text('分享')),
       body: const _NoDataGuide(),
     );
+  }
+
+  PosterTemplate _templateFor(PosterData data) {
+    return switch (data) {
+      FootprintPosterData() => PosterTemplate.footprintClassic,
+      TripPosterData() => PosterTemplate.tripMap,
+      GuidePosterData() => PosterTemplate.guideMinimal,
+    };
   }
 }
 

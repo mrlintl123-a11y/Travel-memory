@@ -2,6 +2,7 @@ import 'package:uuid/uuid.dart';
 
 import '../../core/services/database_service.dart';
 import '../models/footprint.dart';
+import '../models/trip.dart';
 
 /// 足迹仓库
 class FootprintRepository {
@@ -23,7 +24,21 @@ class FootprintRepository {
 
   /// 按行程筛选
   List<Footprint> getByTrip(String tripId) {
-    return getAll().where((f) => f.tripId == tripId).toList();
+    final tripRaw = _db.trips.get(tripId);
+    final linkedIds = tripRaw == null
+        ? const <String>{}
+        : Trip.fromJson(Map<String, dynamic>.from(tripRaw as Map))
+            .footprintIds
+            .toSet();
+    final list = getAll()
+        .where((f) => f.tripId == tripId || linkedIds.contains(f.id))
+        .toList();
+    list.sort(
+      (a, b) => (a.visitedAt ?? a.createdAt ?? DateTime(1970)).compareTo(
+        b.visitedAt ?? b.createdAt ?? DateTime(1970),
+      ),
+    );
+    return list;
   }
 
   Future<Footprint> create(Footprint fp) async {
@@ -53,6 +68,34 @@ class FootprintRepository {
   }
 
   Future<void> delete(String id) async {
+    final footprint = getById(id);
+    final photoIds = footprint?.photoIds.toSet() ?? const <String>{};
+
+    for (final raw in _db.trips.values) {
+      final trip = Trip.fromJson(Map<String, dynamic>.from(raw as Map));
+      if (!trip.footprintIds.contains(id)) continue;
+      await _db.trips.put(
+        trip.id,
+        trip
+            .copyWith(
+              footprintIds:
+                  trip.footprintIds.where((item) => item != id).toList(),
+            )
+            .toJson(),
+      );
+    }
+
+    for (final raw in _db.photos.values) {
+      final data = Map<String, dynamic>.from(raw as Map);
+      final photoId = data['id'] as String?;
+      if (data['footprintId'] == id ||
+          (photoId != null && photoIds.contains(photoId))) {
+        data['footprintId'] = null;
+        data['tripId'] = null;
+        await _db.photos.put(data['id'] as String, data);
+      }
+    }
+
     await _db.footprints.delete(id);
   }
 }

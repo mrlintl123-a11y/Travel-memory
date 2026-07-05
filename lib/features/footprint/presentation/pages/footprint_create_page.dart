@@ -11,10 +11,13 @@ import '../../../../data/models/footprint.dart';
 class FootprintCreatePage extends ConsumerStatefulWidget {
   const FootprintCreatePage({
     super.key,
+    this.footprintId,
     this.initialLat,
     this.initialLng,
     this.initialName,
   });
+
+  final String? footprintId;
 
   /// 地图长按选点时预填
   final double? initialLat;
@@ -29,6 +32,7 @@ class FootprintCreatePage extends ConsumerStatefulWidget {
 class _FootprintCreatePageState extends ConsumerState<FootprintCreatePage> {
   final _nameCtrl = TextEditingController();
   final _noteCtrl = TextEditingController();
+  Footprint? _existingFootprint;
   FootprintType _type = FootprintType.attraction;
   double? _lat;
   double? _lng;
@@ -39,9 +43,20 @@ class _FootprintCreatePageState extends ConsumerState<FootprintCreatePage> {
   @override
   void initState() {
     super.initState();
-    _lat = widget.initialLat;
-    _lng = widget.initialLng;
-    if (widget.initialName != null) {
+    final footprintId = widget.footprintId;
+    final existing = footprintId == null
+        ? null
+        : ref.read(footprintRepositoryProvider).getById(footprintId);
+    _existingFootprint = existing;
+    _lat = existing?.lat ?? widget.initialLat;
+    _lng = existing?.lng ?? widget.initialLng;
+    _city = existing?.city;
+    _address = existing?.address;
+    _type = existing?.type ?? FootprintType.attraction;
+    if (existing != null) {
+      _nameCtrl.text = existing.name;
+      _noteCtrl.text = existing.note ?? '';
+    } else if (widget.initialName != null) {
       _nameCtrl.text = widget.initialName!;
     }
   }
@@ -57,6 +72,7 @@ class _FootprintCreatePageState extends ConsumerState<FootprintCreatePage> {
     setState(() => _locating = true);
     try {
       final pos = await LocationService.instance.getCurrentPosition();
+      if (!mounted) return;
       if (pos != null) {
         setState(() {
           _lat = pos.latitude;
@@ -82,19 +98,31 @@ class _FootprintCreatePageState extends ConsumerState<FootprintCreatePage> {
       return;
     }
     final repo = ref.read(footprintRepositoryProvider);
-    await repo.create(
-      Footprint(
-        id: '',
-        name: _nameCtrl.text.trim(),
-        lat: _lat!,
-        lng: _lng!,
-        address: _address,
-        city: _city,
-        type: _type,
-        note: _noteCtrl.text.trim().isEmpty ? null : _noteCtrl.text.trim(),
-        visitedAt: DateTime.now(),
-      ),
+    final note = _noteCtrl.text.trim();
+    final base = _existingFootprint;
+    final footprint = Footprint(
+      id: base?.id ?? '',
+      name: _nameCtrl.text.trim(),
+      lat: _lat!,
+      lng: _lng!,
+      address: _address,
+      city: _city,
+      country: base?.country,
+      type: _type,
+      note: note.isEmpty ? null : note,
+      photoIds: base?.photoIds ?? const [],
+      rating: base?.rating,
+      visitedAt: base?.visitedAt ?? DateTime.now(),
+      tripId: base?.tripId,
+      createdAt: base?.createdAt,
     );
+    if (base == null) {
+      await repo.create(footprint);
+    } else {
+      await repo.update(footprint);
+    }
+    ref.invalidate(footprintRepositoryProvider);
+    ref.invalidate(tripRepositoryProvider);
     if (mounted) context.pop();
   }
 
@@ -102,7 +130,7 @@ class _FootprintCreatePageState extends ConsumerState<FootprintCreatePage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('新建足迹'),
+        title: Text(_existingFootprint == null ? '新建足迹' : '编辑足迹'),
         actions: [
           TextButton(
             onPressed: _save,

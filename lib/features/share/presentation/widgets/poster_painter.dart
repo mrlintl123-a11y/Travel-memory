@@ -9,6 +9,7 @@ import 'package:intl/intl.dart';
 import '../../../../app/theme/app_colors.dart';
 import '../../../../data/models/footprint.dart';
 import '../../../../data/models/guide.dart';
+import '../../../../data/models/photo.dart';
 import '../../../../data/models/trip.dart';
 
 /// 海报模板枚举
@@ -68,9 +69,38 @@ class FootprintPosterData extends PosterData {
 }
 
 class TripPosterData extends PosterData {
-  const TripPosterData(this.trip, {this.footprintCount = 0});
+  const TripPosterData(
+    this.trip, {
+    this.footprintCount = 0,
+    this.photos = const [],
+  });
   final Trip trip;
   final int footprintCount;
+  final List<TripPosterPhoto> photos;
+}
+
+class TripPosterPhoto {
+  const TripPosterPhoto({
+    required this.id,
+    required this.path,
+    this.image,
+  });
+
+  factory TripPosterPhoto.fromPhoto(Photo photo) {
+    return TripPosterPhoto(id: photo.id, path: photo.path);
+  }
+
+  final String id;
+  final String path;
+  final ui.Image? image;
+
+  TripPosterPhoto copyWith({ui.Image? image}) {
+    return TripPosterPhoto(
+      id: id,
+      path: path,
+      image: image ?? this.image,
+    );
+  }
 }
 
 class GuidePosterData extends PosterData {
@@ -106,10 +136,18 @@ class PosterPainter extends CustomPainter {
           case PosterTemplate.guideMinimal:
             _paintGuideMinimalFallback(canvas, size);
         }
-      case TripPosterData(:final trip, :final footprintCount):
+      case TripPosterData(:final trip, :final footprintCount, :final photos):
         switch (template) {
           case PosterTemplate.tripMap:
-            _paintTripMap(canvas, size, trip, footprintCount);
+            _paintTripMap(
+              canvas,
+              size,
+              TripPosterData(
+                trip,
+                footprintCount: footprintCount,
+                photos: photos,
+              ),
+            );
           case PosterTemplate.footprintClassic:
           case PosterTemplate.guideMinimal:
             _paintTripMapFallback(canvas, size);
@@ -292,9 +330,10 @@ class PosterPainter extends CustomPainter {
   void _paintTripMap(
     Canvas canvas,
     Size size,
-    Trip trip,
-    int footprintCount,
+    TripPosterData data,
   ) {
+    final trip = data.trip;
+    final footprintCount = data.footprintCount;
     final palette = trip.memoryPalette;
     _paintBackground(
       canvas,
@@ -302,42 +341,7 @@ class PosterPainter extends CustomPainter {
       [palette.surface, AppColors.posterPaper],
     );
 
-    // 顶部照片拼贴占位
-    final collagePaint = Paint()..color = Colors.white;
-    final collageBorder = Paint()
-      ..color = palette.primary.withValues(alpha: 0.18)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1;
-    final collageRects = [
-      RRect.fromRectAndRadius(
-        const Rect.fromLTWH(48, 70, 290, 250),
-        const Radius.circular(18),
-      ),
-      RRect.fromRectAndRadius(
-        const Rect.fromLTWH(360, 92, 290, 165),
-        const Radius.circular(18),
-      ),
-      RRect.fromRectAndRadius(
-        const Rect.fromLTWH(440, 274, 210, 120),
-        const Radius.circular(18),
-      ),
-    ];
-    for (var i = 0; i < collageRects.length; i++) {
-      canvas.drawRRect(collageRects[i], collagePaint);
-      canvas.drawRRect(collageRects[i], collageBorder);
-      final iconTp = _text(
-        i == 0 ? '代表照片' : '旅行回忆',
-        size: 20,
-        color: AppColors.textTertiary,
-      );
-      iconTp.paint(
-        canvas,
-        Offset(
-          collageRects[i].outerRect.center.dx - iconTp.width / 2,
-          collageRects[i].outerRect.center.dy - iconTp.height / 2,
-        ),
-      );
-    }
+    _paintTripPhotoCollage(canvas, trip, data.photos);
 
     // 地图路线
     final routePaint = Paint()
@@ -477,6 +481,174 @@ class PosterPainter extends CustomPainter {
       );
       descTp.paint(canvas, Offset(cardX + 40, cardY + 410));
     }
+  }
+
+  void _paintTripPhotoCollage(
+    Canvas canvas,
+    Trip trip,
+    List<TripPosterPhoto> photos,
+  ) {
+    final palette = trip.memoryPalette;
+    final decoded = photos
+        .where((photo) => photo.image != null)
+        .take(6)
+        .toList(growable: false);
+    if (decoded.isEmpty) {
+      _paintTripCollageFallback(canvas, trip);
+      return;
+    }
+
+    final rects = _tripCollageRects(decoded.length);
+    for (var i = 0; i < rects.length; i++) {
+      _paintPosterImage(canvas, decoded[i].image!, rects[i]);
+      canvas.drawRRect(
+        rects[i],
+        Paint()
+          ..color = Colors.white.withValues(alpha: 0.72)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2,
+      );
+    }
+
+    final countBadge = RRect.fromRectAndRadius(
+      const Rect.fromLTWH(560, 344, 90, 36),
+      const Radius.circular(18),
+    );
+    canvas.drawRRect(
+      countBadge,
+      Paint()..color = palette.primary.withValues(alpha: 0.88),
+    );
+    final badgeTp = _text(
+      '${decoded.length} 张',
+      size: 18,
+      weight: FontWeight.w600,
+      color: Colors.white,
+    );
+    badgeTp.paint(
+      canvas,
+      Offset(
+        countBadge.outerRect.center.dx - badgeTp.width / 2,
+        countBadge.outerRect.center.dy - badgeTp.height / 2,
+      ),
+    );
+  }
+
+  List<RRect> _tripCollageRects(int count) {
+    RRect rrect(double x, double y, double w, double h) {
+      return RRect.fromRectAndRadius(
+        Rect.fromLTWH(x, y, w, h),
+        const Radius.circular(18),
+      );
+    }
+
+    if (count == 1) {
+      return [rrect(48, 70, 654, 320)];
+    }
+    if (count == 2) {
+      return [
+        rrect(48, 70, 400, 320),
+        rrect(464, 70, 238, 320),
+      ];
+    }
+    if (count == 3) {
+      return [
+        rrect(48, 70, 390, 320),
+        rrect(454, 70, 248, 152),
+        rrect(454, 238, 248, 152),
+      ];
+    }
+    if (count == 4) {
+      return [
+        rrect(48, 70, 319, 154),
+        rrect(383, 70, 319, 154),
+        rrect(48, 240, 319, 150),
+        rrect(383, 240, 319, 150),
+      ];
+    }
+    return [
+      rrect(48, 70, 374, 320),
+      rrect(438, 70, 126, 96),
+      rrect(576, 70, 126, 96),
+      rrect(438, 182, 126, 96),
+      rrect(576, 182, 126, 96),
+      rrect(438, 294, 264, 96),
+    ].take(count).toList();
+  }
+
+  void _paintPosterImage(Canvas canvas, ui.Image image, RRect rrect) {
+    canvas.save();
+    canvas.clipRRect(rrect);
+    paintImage(
+      canvas: canvas,
+      rect: rrect.outerRect,
+      image: image,
+      fit: BoxFit.cover,
+      filterQuality: FilterQuality.high,
+    );
+    canvas.restore();
+  }
+
+  void _paintTripCollageFallback(Canvas canvas, Trip trip) {
+    final palette = trip.memoryPalette;
+    final base = RRect.fromRectAndRadius(
+      const Rect.fromLTWH(48, 70, 654, 320),
+      const Radius.circular(18),
+    );
+    canvas.drawRRect(base, Paint()..color = Colors.white);
+    canvas.drawRRect(
+      base,
+      Paint()
+        ..color = palette.primary.withValues(alpha: 0.18)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.5,
+    );
+
+    final colorBlocks = [
+      (palette.primary, const Rect.fromLTWH(70, 92, 180, 124)),
+      (palette.secondary, const Rect.fromLTWH(270, 104, 140, 92)),
+      (palette.route, const Rect.fromLTWH(430, 92, 248, 118)),
+      (palette.surface, const Rect.fromLTWH(84, 238, 260, 118)),
+      (AppColors.posterPaper, const Rect.fromLTWH(368, 238, 302, 118)),
+    ];
+    for (final item in colorBlocks) {
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(item.$2, const Radius.circular(16)),
+        Paint()..color = item.$1.withValues(alpha: 0.82),
+      );
+    }
+
+    final routePaint = Paint()
+      ..color = Colors.white.withValues(alpha: 0.78)
+      ..strokeWidth = 4
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round;
+    final memoryRoute = Path()
+      ..moveTo(112, 300)
+      ..cubicTo(220, 172, 372, 332, 624, 144);
+    canvas.drawPath(memoryRoute, routePaint);
+    final dotPaint = Paint()..color = Colors.white;
+    canvas.drawCircle(const Offset(112, 300), 10, dotPaint);
+    canvas.drawCircle(const Offset(624, 144), 10, dotPaint);
+    canvas.drawCircle(const Offset(372, 246), 8, dotPaint);
+
+    final label = trip.destinations.isEmpty
+        ? _formatRange(trip.startDate, trip.endDate)
+        : trip.destinations.take(3).join(' · ');
+    final labelTp = _text(
+      label,
+      size: 24,
+      weight: FontWeight.w700,
+      color: AppColors.textPrimary,
+      maxWidth: 540,
+    );
+    _paintCard(
+      canvas,
+      const Offset(82, 324),
+      Size(labelTp.width + 42, 48),
+      color: Colors.white.withValues(alpha: 0.88),
+      radius: 24,
+    );
+    labelTp.paint(canvas, const Offset(103, 334));
   }
 
   void _paintTripMapFallback(Canvas canvas, Size size) {
