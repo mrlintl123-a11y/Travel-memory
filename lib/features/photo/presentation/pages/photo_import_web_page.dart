@@ -72,8 +72,9 @@ class PhotoImportPage extends ConsumerWidget {
       appBar: AppBar(title: const Text('导入照片')),
       body: EmptyView(
         icon: Icons.photo_library_outlined,
-        title: 'Web 预览不能读取系统相册',
-        subtitle: '浏览器无法列出手机或电脑系统相册。正式端会请求相册权限，读取照片定位，并进入待确认页面。',
+        title: 'Web 预览不能读取本地照片元数据',
+        subtitle:
+            '浏览器预览不会扫描系统相册、Finder 文件夹或 EXIF。正式端会读取用户主动选择的照片，检查 GPS 和拍摄时间后再进入确认页面。',
         accentColor: AppColors.memoryPhotoBadge,
         action: Column(
           mainAxisSize: MainAxisSize.min,

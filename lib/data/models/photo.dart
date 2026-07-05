@@ -8,6 +8,12 @@ enum PhotoSource {
 
   /// 网络
   network,
+
+  /// 本地文件选择器导入
+  localFile,
+
+  /// 本地文件夹批量导入
+  localFolder,
 }
 
 /// 一张照片
