@@ -19,7 +19,13 @@ class PhotoService {
     return const [];
   }
 
-  ({double? lat, double? lng})? getGpsFromAsset(AssetEntity asset) => null;
+  ({double lat, double lng})? getGpsFromAsset(AssetEntity asset) => null;
+
+  Future<({double lat, double lng})?> getGpsFromAssetAsync(
+    AssetEntity asset,
+  ) async {
+    return null;
+  }
 
   Future<AssetEntity?> findById(String id) async => null;
 }

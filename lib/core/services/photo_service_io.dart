@@ -37,15 +37,32 @@ class PhotoService {
 
   /// 读取照片 GPS 信息
   /// photo_manager 3.9+ AssetEntity 提供 latitude / longitude 字段
-  ({double? lat, double? lng})? getGpsFromAsset(AssetEntity asset) {
-    final lat = asset.latitude;
-    final lng = asset.longitude;
-    if (lat == null || lng == null) return null;
-    return (lat: lat, lng: lng);
+  ({double lat, double lng})? getGpsFromAsset(AssetEntity asset) {
+    return _gpsFromValues(asset.latitude, asset.longitude);
+  }
+
+  Future<({double lat, double lng})?> getGpsFromAssetAsync(
+    AssetEntity asset,
+  ) async {
+    final cached = getGpsFromAsset(asset);
+    if (cached != null) return cached;
+    try {
+      final latLng = await asset.latlngAsync();
+      return _gpsFromValues(latLng?.latitude, latLng?.longitude);
+    } catch (_) {
+      return null;
+    }
   }
 
   /// 根据 ID 获取 Asset
   Future<AssetEntity?> findById(String id) {
     return AssetEntity.fromId(id);
+  }
+
+  ({double lat, double lng})? _gpsFromValues(double? lat, double? lng) {
+    if (lat == null || lng == null) return null;
+    if (lat == 0 && lng == 0) return null;
+    if (lat.abs() > 90 || lng.abs() > 180) return null;
+    return (lat: lat, lng: lng);
   }
 }

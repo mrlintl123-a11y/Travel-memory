@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -8,6 +9,7 @@ import 'package:photo_manager/photo_manager.dart';
 import '../../../../app/routes/route_names.dart';
 import '../../../../app/theme/app_colors.dart';
 import '../../../../core/providers/repository_providers.dart';
+import '../../../../core/services/imported_photo_storage_service.dart';
 import '../../../../core/services/local_image_import_service.dart';
 import '../../../../core/services/photo_service.dart';
 import '../../../../data/models/photo.dart';
@@ -27,6 +29,7 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage> {
   List<AssetEntity> _assets = [];
   final Set<String> _picked = {};
   final _localImportService = const LocalImageImportService();
+  final _photoStorage = const ImportedPhotoStorageService();
   bool _loading = true;
   bool _localImporting = false;
   bool _photoLibraryDenied = false;
@@ -82,21 +85,29 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage> {
       if (asset == null) continue;
       final file = await asset.file;
       if (file == null) continue;
-      final gps = PhotoService.instance.getGpsFromAsset(asset);
+      final metadata = await _inspectAssetMetadata(asset, file);
+      final gps = await PhotoService.instance.getGpsFromAssetAsync(asset);
+      final lat = gps?.lat ?? metadata?.lat;
+      final lng = gps?.lng ?? metadata?.lng;
+      final takenAt = metadata?.takenAt ?? _assetTakenAt(asset);
+      final storedPath = await _photoStorage.importFile(
+        file,
+        preferredFileName: await _assetFileName(asset, file.path),
+      );
       final photo = await repo.create(
         Photo(
           id: '',
-          path: file.path,
-          lat: gps?.lat,
-          lng: gps?.lng,
-          takenAt: asset.createDateTime,
+          path: storedPath,
+          lat: lat,
+          lng: lng,
+          takenAt: takenAt,
           width: asset.width,
           height: asset.height,
           source: PhotoSource.gallery,
         ),
       );
       imported++;
-      if (gps != null) {
+      if (lat != null && lng != null) {
         withGps++;
         gpsPhotoIds.add(photo.id);
       }
@@ -113,6 +124,79 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage> {
       RouteNames.photoFootprintDraft,
       extra: gpsPhotoIds,
     );
+  }
+
+  Future<LocalImageImportCandidate?> _inspectAssetMetadata(
+    AssetEntity asset,
+    File displayFile,
+  ) async {
+    final fileName = await _assetFileName(asset, displayFile.path);
+
+    try {
+      final originFile = await asset.originFile;
+      if (originFile != null) {
+        final candidate = await _localImportService.inspectPath(
+          originFile.path,
+          source: PhotoSource.gallery,
+        );
+        if (candidate.status != PhotoMetadataStatus.unsupportedFormat) {
+          return candidate;
+        }
+      }
+    } catch (_) {
+      // Fall through to raw bytes or display file metadata.
+    }
+
+    try {
+      final bytes = await asset.originBytes;
+      if (bytes != null) {
+        final candidate = _localImportService.inspectBytes(
+          bytes,
+          fileName: fileName,
+          path: fileName,
+          source: PhotoSource.gallery,
+        );
+        if (candidate.status != PhotoMetadataStatus.unsupportedFormat) {
+          return candidate;
+        }
+      }
+    } catch (_) {
+      // Fall through to the exported display file.
+    }
+
+    try {
+      return _localImportService.inspectPath(
+        displayFile.path,
+        source: PhotoSource.gallery,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  DateTime? _assetTakenAt(AssetEntity asset) {
+    final takenAt = asset.createDateTime;
+    if (takenAt.millisecondsSinceEpoch <= 0) return null;
+    return takenAt;
+  }
+
+  Future<String> _assetFileName(AssetEntity asset, String fallbackPath) async {
+    final title = asset.title?.trim();
+    if (title != null && title.isNotEmpty) return title;
+    try {
+      final asyncTitle = (await asset.titleAsync).trim();
+      if (asyncTitle.isNotEmpty) return asyncTitle;
+    } catch (_) {
+      // Use the file name from the exported path below.
+    }
+    return _fileName(fallbackPath);
+  }
+
+  String _fileName(String path) {
+    final slash = path.lastIndexOf('/');
+    final backslash = path.lastIndexOf('\\');
+    final index = slash > backslash ? slash : backslash;
+    return index < 0 ? path : path.substring(index + 1);
   }
 
   Future<void> _pickLocalFiles() async {

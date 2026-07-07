@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import '../../../../app/routes/route_names.dart';
 import '../../../../app/theme/app_colors.dart';
 import '../../../../core/providers/repository_providers.dart';
+import '../../../../core/services/imported_photo_storage_service.dart';
 import '../../../../core/services/local_image_import_service.dart';
 import '../../../../core/utils/date_utils.dart';
 import '../../../../data/models/photo.dart';
@@ -27,6 +28,7 @@ class PhotoMetadataReviewPage extends ConsumerStatefulWidget {
 class _PhotoMetadataReviewPageState
     extends ConsumerState<PhotoMetadataReviewPage> {
   final _service = const LocalImageImportService();
+  final _photoStorage = const ImportedPhotoStorageService();
   final Set<String> _footprintPaths = {};
   final Set<String> _expandedPaths = {};
   final Map<String, _ManualMetadataControllers> _manualByPath = {};
@@ -67,10 +69,21 @@ class _PhotoMetadataReviewPageState
         continue;
       }
 
+      late final String storedPath;
+      try {
+        storedPath = await _photoStorage.importFilePath(
+          candidate.path,
+          preferredFileName: candidate.fileName,
+        );
+      } catch (_) {
+        skippedUnreadable++;
+        continue;
+      }
+
       final photo = await repo.create(
         Photo(
           id: '',
-          path: candidate.path,
+          path: storedPath,
           lat: _effectiveLat(candidate),
           lng: _effectiveLng(candidate),
           takenAt: _effectiveTakenAt(candidate),
