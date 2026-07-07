@@ -101,6 +101,35 @@ void main() {
     expect(candidate.hasGps, isFalse);
   });
 
+  test('reads GPS metadata directly from image bytes', () {
+    final bytes = _jpegWithExif(
+      dateTimeOriginal: '2024:05:06 07:08:09',
+      latitudeRef: 'N',
+      latitude: [
+        Rational(31, 1),
+        Rational(14, 1),
+        Rational(3030, 100),
+      ],
+      longitudeRef: 'E',
+      longitude: [
+        Rational(121, 1),
+        Rational(28, 1),
+        Rational(900, 100),
+      ],
+    );
+
+    final candidate = service.inspectBytes(
+      bytes,
+      fileName: 'album-photo.jpg',
+      source: PhotoSource.gallery,
+    );
+
+    expect(candidate.status, PhotoMetadataStatus.ready);
+    expect(candidate.takenAt, DateTime(2024, 5, 6, 7, 8, 9));
+    expect(candidate.lat, closeTo(31.24175, 0.00001));
+    expect(candidate.lng, closeTo(121.46917, 0.00001));
+  });
+
   test('marks unsupported image formats explicitly', () async {
     final file = File('${tempDir.path}/photo.heic');
     await file.writeAsBytes(const [0, 1, 2, 3]);

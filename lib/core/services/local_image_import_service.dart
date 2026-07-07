@@ -194,22 +194,11 @@ class LocalImageImportService {
       }
 
       final bytes = await file.readAsBytes();
-      if (bytes.isEmpty) {
-        return LocalImageImportCandidate(
-          path: path,
-          fileName: fileName,
-          source: source,
-          status: PhotoMetadataStatus.unreadablePath,
-          reason: '文件为空或无法读取，可能是 iCloud Drive 文件尚未下载。',
-        );
-      }
-
-      final metadata = _parseMetadata(path, extension, bytes);
-      return _candidateFromMetadata(
+      return inspectBytes(
+        bytes,
         path: path,
         fileName: fileName,
         source: source,
-        metadata: metadata,
       );
     } on FileSystemException {
       return LocalImageImportCandidate(
@@ -248,6 +237,62 @@ class LocalImageImportService {
       return true;
     } catch (_) {
       return false;
+    }
+  }
+
+  LocalImageImportCandidate inspectBytes(
+    Uint8List bytes, {
+    required String fileName,
+    required PhotoSource source,
+    String? path,
+  }) {
+    final candidatePath = path ?? fileName;
+    final extension = _extension(fileName);
+
+    if (!_metadataReadableExtensions.contains(extension)) {
+      return LocalImageImportCandidate(
+        path: candidatePath,
+        fileName: fileName,
+        source: source,
+        status: PhotoMetadataStatus.unsupportedFormat,
+        reason: '格式暂不支持解析 EXIF，请使用 JPG、PNG、WebP 或 TIFF 图片。',
+      );
+    }
+
+    if (bytes.isEmpty) {
+      return LocalImageImportCandidate(
+        path: candidatePath,
+        fileName: fileName,
+        source: source,
+        status: PhotoMetadataStatus.unreadablePath,
+        reason: '文件为空或无法读取，可能是 iCloud Drive 文件尚未下载。',
+      );
+    }
+
+    try {
+      final metadata = _parseMetadata(candidatePath, extension, bytes);
+      return _candidateFromMetadata(
+        path: candidatePath,
+        fileName: fileName,
+        source: source,
+        metadata: metadata,
+      );
+    } on _UnsupportedImageFormatException catch (error) {
+      return LocalImageImportCandidate(
+        path: candidatePath,
+        fileName: fileName,
+        source: source,
+        status: PhotoMetadataStatus.unsupportedFormat,
+        reason: error.message,
+      );
+    } catch (_) {
+      return LocalImageImportCandidate(
+        path: candidatePath,
+        fileName: fileName,
+        source: source,
+        status: PhotoMetadataStatus.unsupportedFormat,
+        reason: '无法解析该图片的元数据，请确认文件格式未损坏。',
+      );
     }
   }
 
