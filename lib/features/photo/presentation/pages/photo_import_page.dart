@@ -11,6 +11,8 @@ import '../../../../app/theme/app_colors.dart';
 import '../../../../core/providers/repository_providers.dart';
 import '../../../../core/services/imported_photo_storage_service.dart';
 import '../../../../core/services/local_image_import_service.dart';
+import '../../../../core/services/photo_import_metadata_resolver.dart';
+import '../../../../core/services/photo_library_permission.dart';
 import '../../../../core/services/photo_service.dart';
 import '../../../../data/models/photo.dart';
 import 'photo_metadata_review_page.dart';
@@ -23,28 +25,55 @@ class PhotoImportPage extends ConsumerStatefulWidget {
   ConsumerState<PhotoImportPage> createState() => _PhotoImportPageState();
 }
 
-class _PhotoImportPageState extends ConsumerState<PhotoImportPage> {
+class _PhotoImportPageState extends ConsumerState<PhotoImportPage>
+    with WidgetsBindingObserver {
   List<AssetPathEntity> _albums = [];
   AssetPathEntity? _selected;
   List<AssetEntity> _assets = [];
   final Set<String> _picked = {};
   final _localImportService = const LocalImageImportService();
+  final _metadataResolver = const PhotoImportMetadataResolver();
   final _photoStorage = const ImportedPhotoStorageService();
   bool _loading = true;
   bool _localImporting = false;
-  bool _photoLibraryDenied = false;
+  PhotoLibraryPermissionStatus? _photoLibraryPermission;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _request();
   }
 
-  Future<void> _request() async {
-    final state = await PhotoService.instance.requestPermission();
-    if (!state.hasAccess) {
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) return;
+    if (_photoLibraryPermission?.requiresSystemSettings ?? false) {
+      _request(requestPermission: false);
+    }
+  }
+
+  Future<void> _request({bool requestPermission = true}) async {
+    if (mounted) {
+      setState(() => _loading = true);
+    }
+    final permission = requestPermission
+        ? await PhotoService.instance.requestPhotoLibraryPermission()
+        : await PhotoService.instance.checkPhotoLibraryPermission();
+    if (!permission.hasAccess) {
+      if (!mounted) return;
       setState(() {
-        _photoLibraryDenied = true;
+        _photoLibraryPermission = permission;
+        _albums = [];
+        _selected = null;
+        _assets = [];
+        _picked.clear();
         _loading = false;
       });
       return;
@@ -55,11 +84,12 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage> {
     if (first != null) {
       assets = await PhotoService.instance.getAssets(first);
     }
+    if (!mounted) return;
     setState(() {
       _albums = albums;
       _selected = first;
       _assets = assets;
-      _photoLibraryDenied = false;
+      _photoLibraryPermission = permission;
       _loading = false;
     });
   }
@@ -79,42 +109,60 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage> {
     final repo = ref.read(photoRepositoryProvider);
     int imported = 0;
     int withGps = 0;
+    int skippedUnavailable = 0;
+    final metadataWarnings = <String>[];
     final gpsPhotoIds = <String>[];
     for (final id in _picked) {
       final asset = await PhotoService.instance.findById(id);
       if (asset == null) continue;
       final file = await asset.file;
-      if (file == null) continue;
-      final metadata = await _inspectAssetMetadata(asset, file);
-      final gps = await PhotoService.instance.getGpsFromAssetAsync(asset);
-      final lat = gps?.lat ?? metadata?.lat;
-      final lng = gps?.lng ?? metadata?.lng;
-      final takenAt = metadata?.takenAt ?? _assetTakenAt(asset);
+      if (file == null) {
+        final fileName = await _assetFileName(asset, id);
+        metadataWarnings.add(
+          '$fileName 无法从系统相册导出，可能 iCloud 原图尚未下载。',
+        );
+        skippedUnavailable++;
+        continue;
+      }
+      final fileName = await _assetFileName(asset, file.path);
+      final metadata = await _resolveAssetMetadata(asset, file, fileName);
+      if (metadata.warning != null) {
+        metadataWarnings.add(metadata.warning!);
+      }
       final storedPath = await _photoStorage.importFile(
         file,
-        preferredFileName: await _assetFileName(asset, file.path),
+        preferredFileName: fileName,
       );
       final photo = await repo.create(
         Photo(
           id: '',
           path: storedPath,
-          lat: lat,
-          lng: lng,
-          takenAt: takenAt,
-          width: asset.width,
-          height: asset.height,
+          lat: metadata.lat,
+          lng: metadata.lng,
+          takenAt: metadata.takenAt,
+          width: metadata.width,
+          height: metadata.height,
           source: PhotoSource.gallery,
         ),
       );
       imported++;
-      if (lat != null && lng != null) {
+      if (metadata.hasGps) {
         withGps++;
         gpsPhotoIds.add(photo.id);
       }
     }
     if (!mounted) return;
+    final skippedText =
+        skippedUnavailable > 0 ? '，跳过 $skippedUnavailable 张' : '';
+    final warningText = metadataWarnings.isEmpty
+        ? ''
+        : '；${metadataWarnings.length} 张未读取 GPS：${metadataWarnings.first}';
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('已导入 $imported 张，含 GPS $withGps 张')),
+      SnackBar(
+        content: Text(
+          '已导入 $imported 张，含 GPS $withGps 张$skippedText$warningText',
+        ),
+      ),
     );
     if (gpsPhotoIds.isEmpty) {
       await Navigator.of(context).maybePop();
@@ -126,58 +174,39 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage> {
     );
   }
 
-  Future<LocalImageImportCandidate?> _inspectAssetMetadata(
+  Future<PhotoImportMetadataResult> _resolveAssetMetadata(
     AssetEntity asset,
     File displayFile,
+    String fileName,
   ) async {
-    final fileName = await _assetFileName(asset, displayFile.path);
-
-    try {
-      final originFile = await asset.originFile;
-      if (originFile != null) {
-        final candidate = await _localImportService.inspectPath(
+    final systemMetadata = await PhotoService.instance.getAssetMetadata(asset);
+    return _metadataResolver.resolve(
+      fileName: fileName,
+      embeddedGps: systemMetadata?.hasGps == true
+          ? (lat: systemMetadata!.lat!, lng: systemMetadata.lng!)
+          : PhotoService.instance.getGpsFromAsset(asset),
+      asyncGpsLoader: () async {
+        if (systemMetadata?.hasGps == true) {
+          return (lat: systemMetadata!.lat!, lng: systemMetadata.lng!);
+        }
+        return PhotoService.instance.getGpsFromAssetAsync(asset);
+      },
+      originLocallyAvailableLoader: () => asset.isLocallyAvailable(
+        isOrigin: true,
+      ),
+      originMetadataLoader: () async {
+        final originFile = await asset.originFile;
+        if (originFile == null) return null;
+        return _localImportService.inspectPath(
           originFile.path,
           source: PhotoSource.gallery,
         );
-        if (candidate.status != PhotoMetadataStatus.unsupportedFormat) {
-          return candidate;
-        }
-      }
-    } catch (_) {
-      // Fall through to raw bytes or display file metadata.
-    }
-
-    try {
-      final bytes = await asset.originBytes;
-      if (bytes != null) {
-        final candidate = _localImportService.inspectBytes(
-          bytes,
-          fileName: fileName,
-          path: fileName,
-          source: PhotoSource.gallery,
-        );
-        if (candidate.status != PhotoMetadataStatus.unsupportedFormat) {
-          return candidate;
-        }
-      }
-    } catch (_) {
-      // Fall through to the exported display file.
-    }
-
-    try {
-      return _localImportService.inspectPath(
-        displayFile.path,
-        source: PhotoSource.gallery,
-      );
-    } catch (_) {
-      return null;
-    }
-  }
-
-  DateTime? _assetTakenAt(AssetEntity asset) {
-    final takenAt = asset.createDateTime;
-    if (takenAt.millisecondsSinceEpoch <= 0) return null;
-    return takenAt;
+      },
+      originBytesLoader: () => asset.originBytes,
+      fallbackTakenAt: systemMetadata?.takenAt ?? asset.createDateTime,
+      fallbackWidth: systemMetadata?.width ?? asset.width,
+      fallbackHeight: systemMetadata?.height ?? asset.height,
+    );
   }
 
   Future<String> _assetFileName(AssetEntity asset, String fallbackPath) async {
@@ -205,6 +234,17 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage> {
 
   Future<void> _pickLocalFolder() async {
     await _pickLocalImages(_localImportService.pickImageFolder);
+  }
+
+  Future<void> _openPhotoLibrarySettings() async {
+    try {
+      await PhotoService.instance.openPhotoLibrarySettings();
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('无法打开系统设置，请手动前往“隐私与安全性 > 照片”开启权限')),
+      );
+    }
   }
 
   Future<void> _pickLocalImages(
@@ -235,55 +275,33 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage> {
   Widget build(BuildContext context) {
     if (_loading) {
       return Scaffold(
-        appBar: AppBar(title: const Text('导入照片')),
+        appBar: AppBar(
+          leading: _buildBackButton(context),
+          title: const Text('导入照片'),
+        ),
         body: const Center(child: CircularProgressIndicator()),
       );
     }
     if (_albums.isEmpty) {
       return Scaffold(
-        appBar: AppBar(title: const Text('导入照片')),
+        appBar: AppBar(
+          leading: _buildBackButton(context),
+          title: const Text('导入照片'),
+        ),
         body: ListView(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
           children: [
             if (_localImporting) const LinearProgressIndicator(minHeight: 2),
             _buildLocalImportPanel(context),
             const SizedBox(height: 16),
-            Container(
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: AppColors.surfaceAlt,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: AppColors.divider, width: 0.5),
-              ),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Icon(
-                    _photoLibraryDenied
-                        ? Icons.lock_outline
-                        : Icons.photo_library_outlined,
-                    color: AppColors.textSecondary,
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      _photoLibraryDenied
-                          ? '未获得系统相册权限。你仍然可以用上方“本地文件”或“文件夹”从 Finder 导入图片。'
-                          : '系统相册里暂时没有可读取的照片。你可以用上方“本地文件”或“文件夹”导入图片。',
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                            color: AppColors.textSecondary,
-                          ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
+            _buildPhotoLibraryStatusCard(context),
           ],
         ),
       );
     }
     return Scaffold(
       appBar: AppBar(
+        leading: _buildBackButton(context),
         title: const Text('导入照片'),
         actions: [
           TextButton(
@@ -382,6 +400,85 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage> {
                   ),
                 );
               },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBackButton(BuildContext context) {
+    return IconButton(
+      icon: const Icon(Icons.arrow_back),
+      tooltip: '返回',
+      onPressed: () {
+        if (context.canPop()) {
+          context.pop();
+          return;
+        }
+        context.go(RouteNames.map);
+      },
+    );
+  }
+
+  Widget _buildPhotoLibraryStatusCard(BuildContext context) {
+    final permission = _photoLibraryPermission;
+    final hasPermissionIssue = permission != null && !permission.hasAccess;
+    final textStyle = Theme.of(context).textTheme.bodySmall?.copyWith(
+          color: AppColors.textSecondary,
+        );
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: AppColors.surfaceAlt,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: AppColors.divider, width: 0.5),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(
+            hasPermissionIssue
+                ? Icons.lock_outline
+                : Icons.photo_library_outlined,
+            color: AppColors.textSecondary,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  hasPermissionIssue
+                      ? '${permission.message} 你仍然可以用上方“本地文件”或“文件夹”从 Finder 导入图片。'
+                      : '系统相册里暂时没有可读取的照片。你可以用上方“本地文件”或“文件夹”导入图片。',
+                  style: textStyle,
+                ),
+                if (hasPermissionIssue) ...[
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      OutlinedButton.icon(
+                        onPressed: () => _request(
+                          requestPermission: permission.canRequest,
+                        ),
+                        icon: const Icon(Icons.refresh),
+                        label: Text(
+                          permission.canRequest ? '请求相册权限' : '重新检查权限',
+                        ),
+                      ),
+                      if (permission.requiresSystemSettings)
+                        TextButton.icon(
+                          onPressed: _openPhotoLibrarySettings,
+                          icon: const Icon(Icons.settings_outlined),
+                          label: const Text('打开系统设置'),
+                        ),
+                    ],
+                  ),
+                ],
+              ],
             ),
           ),
         ],
