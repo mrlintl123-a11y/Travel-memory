@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
 import 'package:travel_mate/core/services/imported_photo_storage_service.dart';
 
 void main() {
@@ -23,7 +24,7 @@ void main() {
 
   test('copies imported photo into app-owned storage', () async {
     final source = File('${tempDir.path}/Original Photo.JPG');
-    final bytes = Uint8List.fromList([1, 2, 3, 4, 5]);
+    final bytes = _jpegBytes();
     await source.writeAsBytes(bytes);
 
     final storedPath = await service.importFile(source);
@@ -38,10 +39,11 @@ void main() {
     expect(await source.exists(), isFalse);
     expect(await storedFile.exists(), isTrue);
     expect(await storedFile.readAsBytes(), bytes);
+    expect(img.decodeImage(await storedFile.readAsBytes()), isNotNull);
   });
 
   test('uses content hash for stable duplicate imports', () async {
-    final bytes = Uint8List.fromList([9, 8, 7]);
+    final bytes = _jpegBytes();
 
     final first = await service.importBytes(
       bytes,
@@ -55,4 +57,36 @@ void main() {
     expect(second, first);
     expect(await File(first).readAsBytes(), bytes);
   });
+
+  test('imports multiple folder images into app-owned storage', () async {
+    final firstSource = File('${tempDir.path}/folder-a.jpg');
+    final secondSource = File('${tempDir.path}/folder-b.jpg');
+    await firstSource.writeAsBytes(_jpegBytes(red: 40));
+    await secondSource.writeAsBytes(_jpegBytes(red: 90));
+
+    final storedPaths = <String>[
+      await service.importFilePath(firstSource.path),
+      await service.importFilePath(secondSource.path),
+    ];
+
+    expect(storedPaths, hasLength(2));
+    expect(storedPaths.toSet(), hasLength(2));
+    for (final path in storedPaths) {
+      expect(path, contains('/imported_photos/'));
+      expect(await File(path).exists(), isTrue);
+      expect(img.decodeImage(await File(path).readAsBytes()), isNotNull);
+    }
+  });
+}
+
+Uint8List _jpegBytes({int red = 32}) {
+  final image = img.Image(width: 4, height: 4);
+  for (final pixel in image) {
+    pixel
+      ..r = red
+      ..g = 96
+      ..b = 160
+      ..a = 255;
+  }
+  return Uint8List.fromList(img.encodeJpg(image));
 }

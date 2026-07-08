@@ -1,6 +1,7 @@
 import 'package:uuid/uuid.dart';
 
 import '../../core/services/database_service.dart';
+import '../models/footprint.dart';
 import '../models/photo.dart';
 
 /// 照片仓库
@@ -52,6 +53,27 @@ class PhotoRepository {
   }
 
   Future<void> delete(String id) async {
+    for (final raw in _db.footprints.values) {
+      final footprint = Footprint.fromJson(
+        Map<String, dynamic>.from(raw as Map),
+      );
+      if (!footprint.photoIds.contains(id)) continue;
+      await _db.footprints.put(
+        footprint.id,
+        footprint
+            .copyWith(
+              photoIds:
+                  footprint.photoIds.where((photoId) => photoId != id).toList(),
+            )
+            .toJson(),
+      );
+    }
     await _db.photos.delete(id);
+  }
+
+  Future<void> deleteMany(Iterable<String> ids) async {
+    for (final id in ids) {
+      await delete(id);
+    }
   }
 }
