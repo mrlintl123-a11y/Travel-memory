@@ -32,6 +32,20 @@ class PhotoService {
     return const [];
   }
 
+  Future<AssetPathEntity?> albumForDateRange(
+    AssetPathEntity album, {
+    DateTime? startInclusive,
+    DateTime? endExclusive,
+  }) async {
+    return album;
+  }
+
+  Future<int?> getAssetCount(AssetPathEntity album) async => 0;
+
+  bool isScreenshot(AssetEntity asset) => false;
+
+  bool hasValidTakenAt(AssetEntity asset) => false;
+
   ({double lat, double lng})? getGpsFromAsset(AssetEntity asset) => null;
 
   Future<({double lat, double lng})?> getGpsFromAssetAsync(

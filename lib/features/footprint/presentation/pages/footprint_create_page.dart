@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
-import '../../../../app/theme/app_colors.dart';
 import '../../../../core/providers/repository_providers.dart';
 import '../../../../core/services/location_service.dart';
 import '../../../../data/models/footprint.dart';
@@ -157,7 +156,7 @@ class _FootprintCreatePageState extends ConsumerState<FootprintCreatePage> {
                   label: Text(_typeName(type)),
                   selected: _type == type,
                   onSelected: (_) => setState(() => _type = type),
-                  selectedColor: AppColors.primaryLight,
+                  selectedColor: Theme.of(context).chipTheme.selectedColor,
                 ),
             ],
           ),
