@@ -17,8 +17,9 @@ class PhotoService {
       mediaLocation: true,
     ),
   );
-  static const _nativeMetadataChannel =
-      MethodChannel('travel_mate/photo_library_metadata');
+  static const _nativeMetadataChannel = MethodChannel(
+    'travel_mate/photo_library_metadata',
+  );
 
   bool _initialized = false;
 
@@ -56,12 +57,56 @@ class PhotoService {
     return PhotoManager.openSetting();
   }
 
+  FilterOptionGroup _photoLibraryFilter({
+    DateTime? startInclusive,
+    DateTime? endExclusive,
+  }) {
+    final hasDateRange = startInclusive != null || endExclusive != null;
+    final min = startInclusive ?? DateTimeCond.zero;
+    final max = endExclusive == null
+        ? DateTime.now()
+        : endExclusive.subtract(const Duration(milliseconds: 1));
+    return FilterOptionGroup(
+      createTimeCond: hasDateRange ? DateTimeCond(min: min, max: max) : null,
+      orders: const [OrderOption(type: OrderOptionType.createDate, asc: false)],
+    );
+  }
+
   /// 获取所有相册列表
-  Future<List<AssetPathEntity>> getAlbums() {
-    return PhotoManager.getAssetPathList(
+  Future<List<AssetPathEntity>> getAlbums() async {
+    final albums = await PhotoManager.getAssetPathList(
       type: RequestType.image,
       hasAll: true,
+      filterOption: _photoLibraryFilter(),
     );
+    final readableAlbums =
+        albums.where((album) => album.albumType == 1).toList();
+    readableAlbums.sort(_compareAlbums);
+    return [
+      ...readableAlbums.where((album) => album.isAll),
+      ...readableAlbums.where((album) => !album.isAll),
+    ];
+  }
+
+  Future<AssetPathEntity?> albumForDateRange(
+    AssetPathEntity album, {
+    DateTime? startInclusive,
+    DateTime? endExclusive,
+  }) async {
+    try {
+      return AssetPathEntity.obtainPathFromProperties(
+        id: album.id,
+        type: RequestType.image,
+        albumType: album.albumType,
+        optionGroup: _photoLibraryFilter(
+          startInclusive: startInclusive,
+          endExclusive: endExclusive,
+        ),
+        maxDateTimeToNow: false,
+      );
+    } catch (_) {
+      return null;
+    }
   }
 
   /// 获取某个相册中的照片
@@ -71,6 +116,23 @@ class PhotoService {
     int size = 60,
   }) async {
     return album.getAssetListPaged(page: page, size: size);
+  }
+
+  Future<int?> getAssetCount(AssetPathEntity album) async {
+    try {
+      return album.assetCountAsync;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  bool isScreenshot(AssetEntity asset) {
+    const photoScreenshotSubtype = 1 << 2;
+    return asset.subtype & photoScreenshotSubtype == photoScreenshotSubtype;
+  }
+
+  bool hasValidTakenAt(AssetEntity asset) {
+    return _validTakenAt(asset.createDateTime) != null;
   }
 
   /// 读取照片 GPS 信息
@@ -104,11 +166,10 @@ class PhotoService {
   Future<PhotoAssetMetadata?> getNativeAssetMetadata(AssetEntity asset) async {
     if (!Platform.isMacOS) return null;
     try {
-      final result =
-          await _nativeMetadataChannel.invokeMapMethod<String, Object?>(
-        'assetMetadata',
-        <String, Object?>{'id': asset.id},
-      );
+      final result = await _nativeMetadataChannel
+          .invokeMapMethod<String, Object?>('assetMetadata', <String, Object?>{
+        'id': asset.id,
+      });
       if (result == null) return null;
       final lat = (result['lat'] as num?)?.toDouble();
       final lng = (result['lng'] as num?)?.toDouble();
@@ -189,5 +250,29 @@ class PhotoService {
   DateTime? _validTakenAt(DateTime? value) {
     if (value == null || value.millisecondsSinceEpoch <= 0) return null;
     return value;
+  }
+
+  int _compareAlbums(AssetPathEntity a, AssetPathEntity b) {
+    final priorityCompare = _albumPriority(a).compareTo(_albumPriority(b));
+    if (priorityCompare != 0) return priorityCompare;
+    return a.name.toLowerCase().compareTo(b.name.toLowerCase());
+  }
+
+  int _albumPriority(AssetPathEntity album) {
+    if (album.isAll) return 0;
+    final subtype = album.albumTypeEx?.darwin?.subtype;
+    switch (subtype) {
+      case PMDarwinAssetCollectionSubtype.smartAlbumFavorites:
+        return 1;
+      case PMDarwinAssetCollectionSubtype.smartAlbumRecentlyAdded:
+        return 2;
+      case PMDarwinAssetCollectionSubtype.smartAlbumScreenshots:
+        return 8;
+      default:
+        break;
+    }
+    final type = album.albumTypeEx?.darwin?.type;
+    if (type == PMDarwinAssetCollectionType.smartAlbum) return 4;
+    return 3;
   }
 }

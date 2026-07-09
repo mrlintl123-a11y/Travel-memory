@@ -63,6 +63,41 @@ void main() {
     expect(PhotoService.instance.getGpsFromAsset(asset), isNull);
   });
 
+  test('detects screenshots from Darwin media subtype', () {
+    final asset = AssetEntity(
+      id: 'screenshot',
+      typeInt: AssetType.image.index,
+      width: 1,
+      height: 1,
+      subtype: 1 << 2,
+    );
+
+    expect(PhotoService.instance.isScreenshot(asset), isTrue);
+  });
+
+  test('does not treat missing asset creation time as takenAt', () {
+    final asset = AssetEntity(
+      id: 'missing-date',
+      typeInt: AssetType.image.index,
+      width: 1,
+      height: 1,
+    );
+
+    expect(PhotoService.instance.hasValidTakenAt(asset), isFalse);
+  });
+
+  test('detects valid asset creation time', () {
+    final asset = AssetEntity(
+      id: 'taken-at',
+      typeInt: AssetType.image.index,
+      width: 1,
+      height: 1,
+      createDateSecond: 1714979289,
+    );
+
+    expect(PhotoService.instance.hasValidTakenAt(asset), isTrue);
+  });
+
   test('reads non-zero asset GPS from AssetEntity', () {
     final asset = AssetEntity(
       id: 'gps',

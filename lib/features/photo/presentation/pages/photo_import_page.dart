@@ -1,8 +1,9 @@
 import 'dart:io';
-import 'dart:typed_data';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 import 'package:photo_manager/photo_manager.dart';
 
@@ -17,6 +18,12 @@ import '../../../../core/services/photo_service.dart';
 import '../../../../data/models/photo.dart';
 import 'photo_metadata_review_page.dart';
 
+enum _SmartPhotoFilter { all, withLocation, footprintReady, recentTravel }
+
+enum _PhotoGridDensity { compact, standard, large }
+
+enum _PhotoGridZoomAction { zoomIn, zoomOut, reset }
+
 /// 照片导入 - 选择相册照片并按 GPS 聚合
 class PhotoImportPage extends ConsumerStatefulWidget {
   const PhotoImportPage({super.key});
@@ -27,26 +34,49 @@ class PhotoImportPage extends ConsumerStatefulWidget {
 
 class _PhotoImportPageState extends ConsumerState<PhotoImportPage>
     with WidgetsBindingObserver {
+  static const int _assetPageSize = 120;
+  static const double _minPhotoTileExtent = 84;
+  static const double _standardPhotoTileExtent = 136;
+  static const double _maxPhotoTileExtent = 244;
+  static const double _zoomStep = 18;
+
   List<AssetPathEntity> _albums = [];
   AssetPathEntity? _selected;
+  AssetPathEntity? _activeAlbum;
   List<AssetEntity> _assets = [];
   final Set<String> _picked = {};
+  final Map<String, _AssetFilterFacts> _assetFacts = {};
+  final ScrollController _assetScrollController = ScrollController();
+  double _photoTileExtent = _standardPhotoTileExtent;
+  double _panZoomStartTileExtent = _standardPhotoTileExtent;
   final _localImportService = const LocalImageImportService();
   final _metadataResolver = const PhotoImportMetadataResolver();
   final _photoStorage = const ImportedPhotoStorageService();
   bool _loading = true;
+  bool _loadingMore = false;
+  bool _hasMoreAssets = false;
+  bool _filterResolving = false;
   bool _localImporting = false;
+  bool _excludeScreenshots = false;
+  _SmartPhotoFilter _smartFilter = _SmartPhotoFilter.all;
+  int? _selectedYear;
+  int? _selectedMonth;
+  int _nextAssetPage = 0;
+  int? _selectedAssetCount;
+  int _albumLoadGeneration = 0;
   PhotoLibraryPermissionStatus? _photoLibraryPermission;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _assetScrollController.addListener(_onAssetScroll);
     _request();
   }
 
   @override
   void dispose() {
+    _assetScrollController.dispose();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -63,6 +93,7 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage>
     if (mounted) {
       setState(() => _loading = true);
     }
+    final generation = ++_albumLoadGeneration;
     final permission = requestPermission
         ? await PhotoService.instance.requestPhotoLibraryPermission()
         : await PhotoService.instance.checkPhotoLibraryPermission();
@@ -72,36 +103,256 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage>
         _photoLibraryPermission = permission;
         _albums = [];
         _selected = null;
+        _activeAlbum = null;
         _assets = [];
         _picked.clear();
+        _assetFacts.clear();
+        _nextAssetPage = 0;
+        _selectedAssetCount = null;
+        _hasMoreAssets = false;
+        _loadingMore = false;
+        _filterResolving = false;
         _loading = false;
       });
       return;
     }
     final albums = await PhotoService.instance.getAlbums();
-    final first = albums.isNotEmpty ? albums.first : null;
-    List<AssetEntity> assets = [];
-    if (first != null) {
-      assets = await PhotoService.instance.getAssets(first);
-    }
+    final selected = _defaultAlbum(albums);
     if (!mounted) return;
     setState(() {
       _albums = albums;
-      _selected = first;
-      _assets = assets;
+      _selected = selected;
       _photoLibraryPermission = permission;
-      _loading = false;
     });
+    await _loadAlbumFirstPage(selected, generation: generation);
   }
 
   Future<void> _switchAlbum(AssetPathEntity album) async {
-    setState(() => _loading = true);
-    final assets = await PhotoService.instance.getAssets(album);
+    final generation = ++_albumLoadGeneration;
+    await _loadAlbumFirstPage(album, generation: generation);
+  }
+
+  Future<void> _loadAlbumFirstPage(
+    AssetPathEntity? album, {
+    required int generation,
+  }) async {
+    setState(() {
+      _loading = true;
+      _loadingMore = false;
+      _hasMoreAssets = false;
+      _selected = album;
+      _activeAlbum = null;
+      _assets = [];
+      _nextAssetPage = 0;
+      _selectedAssetCount = null;
+    });
+    if (_assetScrollController.hasClients) {
+      _assetScrollController.jumpTo(0);
+    }
+    final dateRange = _selectedDateRange();
+    final activeAlbum = album == null
+        ? null
+        : await PhotoService.instance.albumForDateRange(
+            album,
+            startInclusive: dateRange?.start,
+            endExclusive: dateRange?.end,
+          );
+    final albumToLoad = activeAlbum ?? album;
+    final assets = albumToLoad == null
+        ? <AssetEntity>[]
+        : await PhotoService.instance.getAssets(
+            albumToLoad,
+            page: 0,
+            size: _assetPageSize,
+          );
+    final count = albumToLoad == null
+        ? null
+        : await PhotoService.instance.getAssetCount(albumToLoad);
+    await _primeAssetFacts(
+      assets,
+      resolveGpsAsync: _requiresResolvedGpsFacts,
+    );
+    if (!mounted || generation != _albumLoadGeneration) return;
     setState(() {
       _selected = album;
-      _assets = assets;
+      _activeAlbum = albumToLoad;
+      _assets = _sortAssets(assets);
+      _nextAssetPage = albumToLoad == null ? 0 : 1;
+      _selectedAssetCount = count;
+      _hasMoreAssets = _canLoadMore(
+        loadedCount: assets.length,
+        lastPageCount: assets.length,
+        totalCount: count,
+      );
       _loading = false;
     });
+    await _fillFilteredResults(generation: generation);
+  }
+
+  void _onAssetScroll() {
+    if (!_assetScrollController.hasClients) return;
+    if (_loading || _loadingMore || !_hasMoreAssets) return;
+    final position = _assetScrollController.position;
+    if (position.extentAfter < 900) {
+      _loadMoreAssets();
+    }
+  }
+
+  Future<void> _loadMoreAssets() async {
+    final album = _activeAlbum;
+    if (album == null || _loading || _loadingMore || !_hasMoreAssets) return;
+    setState(() => _loadingMore = true);
+    final page = _nextAssetPage;
+    final assets = await PhotoService.instance.getAssets(
+      album,
+      page: page,
+      size: _assetPageSize,
+    );
+    await _primeAssetFacts(
+      assets,
+      resolveGpsAsync: _requiresResolvedGpsFacts,
+    );
+    if (!mounted || album.id != _activeAlbum?.id) return;
+    final existingIds = _assets.map((asset) => asset.id).toSet();
+    final newAssets =
+        assets.where((asset) => !existingIds.contains(asset.id)).toList();
+    final mergedAssets = _sortAssets([..._assets, ...newAssets]);
+    setState(() {
+      _assets = mergedAssets;
+      _nextAssetPage = page + 1;
+      _hasMoreAssets = _canLoadMore(
+        loadedCount: mergedAssets.length,
+        lastPageCount: assets.length,
+        totalCount: _selectedAssetCount,
+      );
+      _loadingMore = false;
+    });
+  }
+
+  Future<void> _fillFilteredResults({
+    required int generation,
+    int minVisible = 32,
+    int maxPages = 4,
+  }) async {
+    if (!_hasAssetRuleFilter) return;
+    var loadedPages = 0;
+    while (mounted &&
+        generation == _albumLoadGeneration &&
+        _hasMoreAssets &&
+        _visibleAssets().length < minVisible &&
+        loadedPages < maxPages) {
+      await _loadMoreAssets();
+      loadedPages++;
+    }
+  }
+
+  Future<void> _primeAssetFacts(
+    List<AssetEntity> assets, {
+    required bool resolveGpsAsync,
+  }) async {
+    if (assets.isEmpty) return;
+    final unresolvedGpsAssets = <AssetEntity>[];
+    for (final asset in assets) {
+      final cached = _assetFacts[asset.id];
+      final hasTakenAt = PhotoService.instance.hasValidTakenAt(asset);
+      final isScreenshot = PhotoService.instance.isScreenshot(asset);
+      final cachedGps = PhotoService.instance.getGpsFromAsset(asset) != null;
+      if (cachedGps || !resolveGpsAsync) {
+        _assetFacts[asset.id] = _AssetFilterFacts(
+          hasGps: cachedGps,
+          gpsResolved: cachedGps,
+          hasTakenAt: hasTakenAt,
+          isScreenshot: isScreenshot,
+        );
+        continue;
+      }
+      if (cached != null && cached.gpsResolved) {
+        _assetFacts[asset.id] = cached.copyWith(
+          hasTakenAt: hasTakenAt,
+          isScreenshot: isScreenshot,
+        );
+        continue;
+      }
+      unresolvedGpsAssets.add(asset);
+      _assetFacts[asset.id] = _AssetFilterFacts(
+        hasGps: cached?.hasGps ?? false,
+        gpsResolved: false,
+        hasTakenAt: hasTakenAt,
+        isScreenshot: isScreenshot,
+      );
+    }
+
+    if (unresolvedGpsAssets.isEmpty) return;
+    if (mounted) {
+      setState(() => _filterResolving = true);
+    }
+    final resolved = await Future.wait(
+      unresolvedGpsAssets.map((asset) async {
+        final gps = await PhotoService.instance.getGpsFromAssetAsync(asset);
+        return MapEntry(asset.id, gps != null);
+      }),
+    );
+    for (final entry in resolved) {
+      final current = _assetFacts[entry.key];
+      if (current == null) continue;
+      _assetFacts[entry.key] = current.copyWith(
+        hasGps: entry.value,
+        gpsResolved: true,
+      );
+    }
+    if (mounted) {
+      setState(() => _filterResolving = false);
+    }
+  }
+
+  _DateRange? _selectedDateRange() {
+    final year = _selectedYear;
+    if (year == null) return null;
+    final month = _selectedMonth;
+    final start = DateTime(year, month ?? 1);
+    final end = month == null ? DateTime(year + 1) : DateTime(year, month + 1);
+    return _DateRange(start: start, end: end);
+  }
+
+  bool get _requiresResolvedGpsFacts =>
+      _smartFilter == _SmartPhotoFilter.withLocation ||
+      _smartFilter == _SmartPhotoFilter.footprintReady ||
+      _smartFilter == _SmartPhotoFilter.recentTravel;
+
+  bool get _hasAssetRuleFilter =>
+      _requiresResolvedGpsFacts || _excludeScreenshots;
+
+  int get _thumbnailRequestSize {
+    return (_photoTileExtent * 2).round().clamp(180, 520);
+  }
+
+  AssetPathEntity? _defaultAlbum(List<AssetPathEntity> albums) {
+    for (final album in albums) {
+      if (album.isAll) return album;
+    }
+    return albums.isEmpty ? null : albums.first;
+  }
+
+  bool _canLoadMore({
+    required int loadedCount,
+    required int lastPageCount,
+    required int? totalCount,
+  }) {
+    if (lastPageCount < _assetPageSize) return false;
+    if (totalCount != null && loadedCount >= totalCount) return false;
+    return true;
+  }
+
+  List<AssetEntity> _sortAssets(List<AssetEntity> assets) {
+    return [...assets]..sort(_compareAssetsByTakenAtDesc);
+  }
+
+  int _compareAssetsByTakenAtDesc(AssetEntity a, AssetEntity b) {
+    final dateCompare = (b.createDateSecond ?? 0).compareTo(
+      a.createDateSecond ?? 0,
+    );
+    if (dateCompare != 0) return dateCompare;
+    return a.id.compareTo(b.id);
   }
 
   Future<void> _import() async {
@@ -118,9 +369,7 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage>
       final file = await asset.file;
       if (file == null) {
         final fileName = await _assetFileName(asset, id);
-        metadataWarnings.add(
-          '$fileName 无法从系统相册导出，可能 iCloud 原图尚未下载。',
-        );
+        metadataWarnings.add('$fileName 无法从系统相册导出，可能 iCloud 原图尚未下载。');
         skippedUnavailable++;
         continue;
       }
@@ -168,10 +417,9 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage>
       await Navigator.of(context).maybePop();
       return;
     }
-    await GoRouter.of(context).pushReplacement(
-      RouteNames.photoFootprintDraft,
-      extra: gpsPhotoIds,
-    );
+    await GoRouter.of(
+      context,
+    ).pushReplacement(RouteNames.photoFootprintDraft, extra: gpsPhotoIds);
   }
 
   Future<PhotoImportMetadataResult> _resolveAssetMetadata(
@@ -191,9 +439,8 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage>
         }
         return PhotoService.instance.getGpsFromAssetAsync(asset);
       },
-      originLocallyAvailableLoader: () => asset.isLocallyAvailable(
-        isOrigin: true,
-      ),
+      originLocallyAvailableLoader: () =>
+          asset.isLocallyAvailable(isOrigin: true),
       originMetadataLoader: () async {
         final originFile = await asset.originFile;
         if (originFile == null) return null;
@@ -263,9 +510,9 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage>
       );
     } catch (_) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('无法读取所选文件，请确认路径可访问')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('无法读取所选文件，请确认路径可访问')));
     } finally {
       if (mounted) setState(() => _localImporting = false);
     }
@@ -299,110 +546,75 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage>
         ),
       );
     }
-    return Scaffold(
-      appBar: AppBar(
-        leading: _buildBackButton(context),
-        title: const Text('导入照片'),
-        actions: [
-          TextButton(
-            onPressed: _picked.isEmpty ? null : _import,
-            child: Text('导入(${_picked.length})'),
-          ),
-        ],
-      ),
-      body: Column(
-        children: [
-          if (_localImporting) const LinearProgressIndicator(minHeight: 2),
-          _buildLocalImportPanel(context),
-          _buildSystemAlbumHeader(context),
-          SizedBox(
-            height: 56,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              itemCount: _albums.length,
-              separatorBuilder: (_, __) => const SizedBox(width: 8),
-              itemBuilder: (_, i) {
-                final album = _albums[i];
-                final selected = album.id == _selected?.id;
-                return ChoiceChip(
-                  label: Text(album.name),
-                  selected: selected,
-                  onSelected: (_) => _switchAlbum(album),
-                  selectedColor: AppColors.primaryLight,
-                );
-              },
+    return _withGridZoomShortcuts(
+      Scaffold(
+        appBar: AppBar(
+          leading: _buildBackButton(context),
+          title: const Text('导入照片'),
+          actions: [
+            TextButton(
+              onPressed: _picked.isEmpty ? null : _import,
+              child: Text('导入(${_picked.length})'),
             ),
-          ),
-          Expanded(
-            child: GridView.builder(
-              padding: const EdgeInsets.all(2),
-              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: 4,
-                mainAxisSpacing: 2,
-                crossAxisSpacing: 2,
+          ],
+        ),
+        body: Column(
+          children: [
+            if (_localImporting) const LinearProgressIndicator(minHeight: 2),
+            _buildLocalImportPanel(context),
+            _buildSystemAlbumHeader(context),
+            SizedBox(
+              height: 56,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                itemCount: _albums.length,
+                separatorBuilder: (_, __) => const SizedBox(width: 8),
+                itemBuilder: (_, i) {
+                  final album = _albums[i];
+                  final selected = album.id == _selected?.id;
+                  return ChoiceChip(
+                    avatar: Icon(_albumIcon(album), size: 16),
+                    label: Text(_albumName(album)),
+                    selected: selected,
+                    onSelected: selected ? null : (_) => _switchAlbum(album),
+                    selectedColor: _selectedChipColor(context),
+                  );
+                },
               ),
-              itemCount: _assets.length,
-              itemBuilder: (_, i) {
-                final asset = _assets[i];
-                final picked = _picked.contains(asset.id);
-                return GestureDetector(
-                  onTap: () {
-                    setState(() {
-                      if (picked) {
-                        _picked.remove(asset.id);
-                      } else {
-                        _picked.add(asset.id);
-                      }
-                    });
-                  },
-                  child: Stack(
-                    children: [
-                      Positioned.fill(
-                        // photo_manager 3.9+ 不再提供 AssetEntityImage widget
-                        // 改用 FutureBuilder + Image.memory(Uint8List)
-                        child: FutureBuilder<Uint8List?>(
-                          future: asset.thumbnailDataWithSize(
-                            const ThumbnailSize.square(200),
-                          ),
-                          builder: (_, snap) {
-                            if (snap.hasData && snap.data != null) {
-                              return Image.memory(
-                                snap.data!,
-                                fit: BoxFit.cover,
-                              );
-                            }
-                            return Container(
-                              color: AppColors.surfaceAlt,
-                            );
-                          },
-                        ),
-                      ),
-                      if (picked)
-                        Positioned(
-                          top: 4,
-                          right: 4,
-                          child: Container(
-                            width: 22,
-                            height: 22,
-                            decoration: const BoxDecoration(
-                              shape: BoxShape.circle,
-                              color: AppColors.primary,
-                            ),
-                            child: const Icon(
-                              Icons.check,
-                              size: 16,
-                              color: Colors.white,
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                );
-              },
             ),
+            _buildDateFilterBar(context),
+            _buildSmartFilterBar(context),
+            _buildGridDensityBar(context),
+            Expanded(child: _buildAssetBrowser(context)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _withGridZoomShortcuts(Widget child) {
+    return Shortcuts(
+      shortcuts: const <ShortcutActivator, Intent>{
+        SingleActivator(LogicalKeyboardKey.equal, meta: true):
+            _PhotoGridZoomIntent(_PhotoGridZoomAction.zoomIn),
+        SingleActivator(LogicalKeyboardKey.add, meta: true):
+            _PhotoGridZoomIntent(_PhotoGridZoomAction.zoomIn),
+        SingleActivator(LogicalKeyboardKey.minus, meta: true):
+            _PhotoGridZoomIntent(_PhotoGridZoomAction.zoomOut),
+        SingleActivator(LogicalKeyboardKey.digit0, meta: true):
+            _PhotoGridZoomIntent(_PhotoGridZoomAction.reset),
+      },
+      child: Actions(
+        actions: <Type, Action<Intent>>{
+          _PhotoGridZoomIntent: CallbackAction<_PhotoGridZoomIntent>(
+            onInvoke: (intent) {
+              _applyGridZoomIntent(intent.action);
+              return null;
+            },
           ),
-        ],
+        },
+        child: Focus(autofocus: true, child: child),
       ),
     );
   }
@@ -421,18 +633,693 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage>
     );
   }
 
+  Color _selectedChipColor(BuildContext context) {
+    return Theme.of(context).chipTheme.selectedColor ??
+        Theme.of(context).colorScheme.primaryContainer;
+  }
+
+  Color _surfaceAltColor(BuildContext context) {
+    return Theme.of(context).colorScheme.surfaceContainerHighest;
+  }
+
+  Color _outlineColor(BuildContext context) {
+    return Theme.of(context).colorScheme.outline;
+  }
+
+  Color _secondaryTextColor(BuildContext context) {
+    return Theme.of(context).colorScheme.onSurfaceVariant;
+  }
+
+  Widget _buildDateFilterBar(BuildContext context) {
+    final years = _yearOptions();
+    return Column(
+      children: [
+        SizedBox(
+          height: 42,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            itemCount: years.length + 1,
+            separatorBuilder: (_, __) => const SizedBox(width: 8),
+            itemBuilder: (_, i) {
+              if (i == 0) {
+                return ChoiceChip(
+                  label: const Text('全部年份'),
+                  selected: _selectedYear == null,
+                  onSelected: (_) => _setYearFilter(null),
+                  selectedColor: _selectedChipColor(context),
+                );
+              }
+              final year = years[i - 1];
+              return ChoiceChip(
+                label: Text('$year'),
+                selected: _selectedYear == year,
+                onSelected: (_) => _setYearFilter(year),
+                selectedColor: _selectedChipColor(context),
+              );
+            },
+          ),
+        ),
+        if (_selectedYear != null)
+          SizedBox(
+            height: 42,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              itemCount: 13,
+              separatorBuilder: (_, __) => const SizedBox(width: 8),
+              itemBuilder: (_, i) {
+                if (i == 0) {
+                  return ChoiceChip(
+                    label: const Text('全部月份'),
+                    selected: _selectedMonth == null,
+                    onSelected: (_) => _setMonthFilter(null),
+                    selectedColor: _selectedChipColor(context),
+                  );
+                }
+                return ChoiceChip(
+                  label: Text('$i月'),
+                  selected: _selectedMonth == i,
+                  onSelected: (_) => _setMonthFilter(i),
+                  selectedColor: _selectedChipColor(context),
+                );
+              },
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildSmartFilterBar(BuildContext context) {
+    return SizedBox(
+      height: 46,
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        children: [
+          _buildSmartFilterChip(
+            label: '全部照片',
+            icon: Icons.grid_view_outlined,
+            value: _SmartPhotoFilter.all,
+          ),
+          const SizedBox(width: 8),
+          _buildSmartFilterChip(
+            label: '有定位照片',
+            icon: Icons.place_outlined,
+            value: _SmartPhotoFilter.withLocation,
+          ),
+          const SizedBox(width: 8),
+          _buildSmartFilterChip(
+            label: '适合足迹',
+            icon: Icons.route_outlined,
+            value: _SmartPhotoFilter.footprintReady,
+          ),
+          const SizedBox(width: 8),
+          _buildSmartFilterChip(
+            label: '最近旅行照片',
+            icon: Icons.flight_takeoff,
+            value: _SmartPhotoFilter.recentTravel,
+          ),
+          const SizedBox(width: 8),
+          FilterChip(
+            avatar: const Icon(Icons.screenshot_monitor_outlined, size: 16),
+            label: const Text('排除截图'),
+            selected: _excludeScreenshots,
+            selectedColor: _selectedChipColor(context),
+            onSelected: _setExcludeScreenshots,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildGridDensityBar(BuildContext context) {
+    final currentDensity = _densityForExtent(_photoTileExtent);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+      child: Row(
+        children: [
+          Icon(
+            Icons.zoom_out_map_outlined,
+            size: 16,
+            color: _secondaryTextColor(context),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: SegmentedButton<_PhotoGridDensity>(
+              segments: const [
+                ButtonSegment<_PhotoGridDensity>(
+                  value: _PhotoGridDensity.compact,
+                  label: Text('紧凑'),
+                  icon: Icon(Icons.view_comfy_alt_outlined, size: 16),
+                ),
+                ButtonSegment<_PhotoGridDensity>(
+                  value: _PhotoGridDensity.standard,
+                  label: Text('标准'),
+                  icon: Icon(Icons.grid_view_outlined, size: 16),
+                ),
+                ButtonSegment<_PhotoGridDensity>(
+                  value: _PhotoGridDensity.large,
+                  label: Text('大图'),
+                  icon: Icon(Icons.photo_size_select_large_outlined, size: 16),
+                ),
+              ],
+              selected: {currentDensity},
+              showSelectedIcon: false,
+              onSelectionChanged: (selection) {
+                _setGridDensity(selection.first);
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSmartFilterChip({
+    required String label,
+    required IconData icon,
+    required _SmartPhotoFilter value,
+  }) {
+    return ChoiceChip(
+      avatar: Icon(icon, size: 16),
+      label: Text(label),
+      selected: _smartFilter == value,
+      selectedColor: _selectedChipColor(context),
+      onSelected: (_) => _setSmartFilter(value),
+    );
+  }
+
+  void _setGridDensity(_PhotoGridDensity density) {
+    setState(() {
+      _photoTileExtent = _extentForDensity(density);
+      _panZoomStartTileExtent = _photoTileExtent;
+    });
+  }
+
+  void _applyGridZoomIntent(_PhotoGridZoomAction action) {
+    switch (action) {
+      case _PhotoGridZoomAction.zoomIn:
+        _setPhotoTileExtent(_photoTileExtent + _zoomStep);
+      case _PhotoGridZoomAction.zoomOut:
+        _setPhotoTileExtent(_photoTileExtent - _zoomStep);
+      case _PhotoGridZoomAction.reset:
+        _setPhotoTileExtent(_standardPhotoTileExtent);
+    }
+  }
+
+  void _setPhotoTileExtent(double value) {
+    setState(() {
+      _photoTileExtent = value.clamp(
+        _minPhotoTileExtent,
+        _maxPhotoTileExtent,
+      );
+      _panZoomStartTileExtent = _photoTileExtent;
+    });
+  }
+
+  void _handlePanZoomStart(PointerPanZoomStartEvent event) {
+    _panZoomStartTileExtent = _photoTileExtent;
+  }
+
+  void _handlePanZoomUpdate(PointerPanZoomUpdateEvent event) {
+    final scale = event.scale;
+    if (scale <= 0) return;
+    final nextExtent = _panZoomStartTileExtent * scale;
+    final clamped = nextExtent.clamp(
+      _minPhotoTileExtent,
+      _maxPhotoTileExtent,
+    );
+    if ((clamped - _photoTileExtent).abs() < 0.5) return;
+    setState(() => _photoTileExtent = clamped);
+  }
+
+  double _extentForDensity(_PhotoGridDensity density) {
+    switch (density) {
+      case _PhotoGridDensity.compact:
+        return _minPhotoTileExtent;
+      case _PhotoGridDensity.standard:
+        return _standardPhotoTileExtent;
+      case _PhotoGridDensity.large:
+        return _maxPhotoTileExtent;
+    }
+  }
+
+  _PhotoGridDensity _densityForExtent(double extent) {
+    final compactDistance = (extent - _minPhotoTileExtent).abs();
+    final standardDistance = (extent - _standardPhotoTileExtent).abs();
+    final largeDistance = (extent - _maxPhotoTileExtent).abs();
+    if (compactDistance <= standardDistance &&
+        compactDistance <= largeDistance) {
+      return _PhotoGridDensity.compact;
+    }
+    if (largeDistance <= compactDistance && largeDistance <= standardDistance) {
+      return _PhotoGridDensity.large;
+    }
+    return _PhotoGridDensity.standard;
+  }
+
+  Future<void> _setYearFilter(int? year) async {
+    if (_selectedYear == year && _selectedMonth == null) return;
+    final generation = ++_albumLoadGeneration;
+    setState(() {
+      _selectedYear = year;
+      _selectedMonth = null;
+    });
+    await _loadAlbumFirstPage(_selected, generation: generation);
+  }
+
+  Future<void> _setMonthFilter(int? month) async {
+    if (_selectedMonth == month) return;
+    final generation = ++_albumLoadGeneration;
+    setState(() => _selectedMonth = month);
+    await _loadAlbumFirstPage(_selected, generation: generation);
+  }
+
+  Future<void> _setSmartFilter(_SmartPhotoFilter filter) async {
+    if (_smartFilter == filter) return;
+    final generation = _albumLoadGeneration;
+    setState(() => _smartFilter = filter);
+    await _primeAssetFacts(
+      _assets,
+      resolveGpsAsync: _requiresResolvedGpsFacts,
+    );
+    await _fillFilteredResults(generation: generation);
+  }
+
+  Future<void> _setExcludeScreenshots(bool value) async {
+    if (_excludeScreenshots == value) return;
+    final generation = _albumLoadGeneration;
+    setState(() => _excludeScreenshots = value);
+    await _fillFilteredResults(generation: generation);
+  }
+
+  Widget _buildAssetBrowser(BuildContext context) {
+    final visibleAssets = _visibleAssets();
+    if (_assets.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Text(
+            '这个相册里没有可读取的照片。',
+            style: Theme.of(
+              context,
+            )
+                .textTheme
+                .bodyMedium
+                ?.copyWith(color: _secondaryTextColor(context)),
+          ),
+        ),
+      );
+    }
+    if (visibleAssets.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.filter_alt_outlined,
+                color: _secondaryTextColor(context),
+                size: 32,
+              ),
+              const SizedBox(height: 10),
+              Text(
+                _emptyFilterMessage(),
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                      color: _secondaryTextColor(context),
+                    ),
+              ),
+              if (_hasMoreAssets) ...[
+                const SizedBox(height: 12),
+                OutlinedButton.icon(
+                  onPressed: _loadingMore ? null : _loadMoreAssets,
+                  icon: const Icon(Icons.expand_more),
+                  label: const Text('继续加载并筛选'),
+                ),
+              ],
+            ],
+          ),
+        ),
+      );
+    }
+
+    final sections = _assetSections(visibleAssets);
+    return Listener(
+      onPointerPanZoomStart: _handlePanZoomStart,
+      onPointerPanZoomUpdate: _handlePanZoomUpdate,
+      child: CustomScrollView(
+        controller: _assetScrollController,
+        slivers: [
+          for (final section in sections) ...[
+            SliverToBoxAdapter(child: _buildYearHeader(context, section)),
+            SliverGrid(
+              gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
+                maxCrossAxisExtent: _photoTileExtent,
+                mainAxisSpacing: 2,
+                crossAxisSpacing: 2,
+              ),
+              delegate: SliverChildBuilderDelegate(
+                (_, i) => _buildAssetTile(section.assets[i]),
+                childCount: section.assets.length,
+              ),
+            ),
+          ],
+          SliverToBoxAdapter(child: _buildLoadMoreFooter(context)),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildYearHeader(BuildContext context, _PhotoAssetSection section) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+      color: Theme.of(context).scaffoldBackgroundColor,
+      child: Row(
+        children: [
+          Text(
+            section.title,
+            style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                  fontWeight: FontWeight.w700,
+                ),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            '${section.assets.length} 张已加载',
+            style: Theme.of(
+              context,
+            )
+                .textTheme
+                .bodySmall
+                ?.copyWith(color: _secondaryTextColor(context)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAssetTile(AssetEntity asset) {
+    final picked = _picked.contains(asset.id);
+    return GestureDetector(
+      onTap: () => _toggleAsset(asset),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          // photo_manager 3.9+ 不再提供 AssetEntityImage widget。
+          FutureBuilder<Uint8List?>(
+            future: asset.thumbnailDataWithSize(
+              ThumbnailSize.square(_thumbnailRequestSize),
+            ),
+            builder: (_, snap) {
+              if (snap.hasData && snap.data != null) {
+                return Image.memory(snap.data!, fit: BoxFit.cover);
+              }
+              return Container(color: _surfaceAltColor(context));
+            },
+          ),
+          Positioned(
+            left: 4,
+            right: 4,
+            bottom: 4,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: Colors.black.withValues(alpha: 0.58),
+                borderRadius: BorderRadius.circular(4),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                child: Text(
+                  _formatAssetDate(asset),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 10,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ),
+          ),
+          if (picked)
+            Positioned(
+              top: 4,
+              right: 4,
+              child: Container(
+                width: 22,
+                height: 22,
+                decoration: const BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: AppColors.primary,
+                ),
+                child: const Icon(Icons.check, size: 16, color: Colors.white),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLoadMoreFooter(BuildContext context) {
+    final textStyle = Theme.of(
+      context,
+    ).textTheme.bodySmall?.copyWith(color: _secondaryTextColor(context));
+    if (_filterResolving) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 16),
+        child: Center(child: Text('正在检查照片定位信息...', style: textStyle)),
+      );
+    }
+    if (_loadingMore) {
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 20),
+        child: Center(
+          child: SizedBox(
+            width: 20,
+            height: 20,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          ),
+        ),
+      );
+    }
+    if (_hasMoreAssets) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 12),
+        child: Center(
+          child: TextButton.icon(
+            onPressed: _loadMoreAssets,
+            icon: const Icon(Icons.expand_more),
+            label: Text(_hasAssetRuleFilter ? '加载更多并筛选' : '加载更早照片'),
+          ),
+        ),
+      );
+    }
+    if (_hasAssetRuleFilter) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 16),
+        child: Center(child: Text('已扫描当前筛选范围内可读取的全部照片', style: textStyle)),
+      );
+    }
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 16),
+      child: Center(child: Text('已显示当前相册可读取的全部照片', style: textStyle)),
+    );
+  }
+
+  void _toggleAsset(AssetEntity asset) {
+    setState(() {
+      if (_picked.contains(asset.id)) {
+        _picked.remove(asset.id);
+      } else {
+        _picked.add(asset.id);
+      }
+    });
+  }
+
+  String _albumName(AssetPathEntity album) {
+    if (album.isAll) return '全部照片';
+    final subtype = album.albumTypeEx?.darwin?.subtype;
+    switch (subtype) {
+      case PMDarwinAssetCollectionSubtype.smartAlbumFavorites:
+        return '收藏';
+      case PMDarwinAssetCollectionSubtype.smartAlbumRecentlyAdded:
+        return '最近';
+      case PMDarwinAssetCollectionSubtype.smartAlbumScreenshots:
+        return '截图';
+      default:
+        break;
+    }
+    final name = album.name.trim();
+    if (name.isEmpty) return '未命名相册';
+    return name;
+  }
+
+  IconData _albumIcon(AssetPathEntity album) {
+    if (album.isAll) return Icons.photo_library_outlined;
+    final subtype = album.albumTypeEx?.darwin?.subtype;
+    switch (subtype) {
+      case PMDarwinAssetCollectionSubtype.smartAlbumFavorites:
+        return Icons.favorite_border;
+      case PMDarwinAssetCollectionSubtype.smartAlbumRecentlyAdded:
+        return Icons.schedule;
+      case PMDarwinAssetCollectionSubtype.smartAlbumScreenshots:
+        return Icons.screenshot_monitor_outlined;
+      default:
+        break;
+    }
+    final type = album.albumTypeEx?.darwin?.type;
+    if (type == PMDarwinAssetCollectionType.smartAlbum) {
+      return Icons.auto_awesome_outlined;
+    }
+    return Icons.photo_album_outlined;
+  }
+
+  String _albumSummary() {
+    final album = _selected;
+    if (album == null) return '请选择相册';
+    final count = _selectedAssetCount;
+    final loaded = _assets.length;
+    final visible = _visibleAssets().length;
+    final total = count == null ? '' : '/$count';
+    final filter = _filterSummary();
+    return '${_albumName(album)} · 显示 $visible · 已扫描 $loaded$total · $filter';
+  }
+
+  List<_PhotoAssetSection> _assetSections(List<AssetEntity> assets) {
+    final sections = <_PhotoAssetSection>[];
+    String? currentTitle;
+    var currentAssets = <AssetEntity>[];
+    for (final asset in assets) {
+      final title = _assetYearLabel(asset);
+      if (currentTitle != null && currentTitle != title) {
+        sections.add(
+          _PhotoAssetSection(title: currentTitle, assets: currentAssets),
+        );
+        currentAssets = <AssetEntity>[];
+      }
+      currentTitle = title;
+      currentAssets.add(asset);
+    }
+    if (currentTitle != null) {
+      sections.add(
+        _PhotoAssetSection(title: currentTitle, assets: currentAssets),
+      );
+    }
+    return sections;
+  }
+
+  List<AssetEntity> _visibleAssets() {
+    return _assets.where(_passesAssetRules).toList();
+  }
+
+  bool _passesAssetRules(AssetEntity asset) {
+    final facts = _factsForAsset(asset);
+    if (_excludeScreenshots && facts.isScreenshot) return false;
+    switch (_smartFilter) {
+      case _SmartPhotoFilter.all:
+        return true;
+      case _SmartPhotoFilter.withLocation:
+        return facts.hasGps;
+      case _SmartPhotoFilter.footprintReady:
+        return facts.hasGps && facts.hasTakenAt && !facts.isScreenshot;
+      case _SmartPhotoFilter.recentTravel:
+        final takenAt = _validAssetDate(asset);
+        if (takenAt == null) return false;
+        final cutoff = DateTime.now().subtract(const Duration(days: 730));
+        return facts.hasGps &&
+            facts.hasTakenAt &&
+            !facts.isScreenshot &&
+            takenAt.isAfter(cutoff);
+    }
+  }
+
+  _AssetFilterFacts _factsForAsset(AssetEntity asset) {
+    final cached = _assetFacts[asset.id];
+    if (cached != null) return cached;
+    return _AssetFilterFacts(
+      hasGps: PhotoService.instance.getGpsFromAsset(asset) != null,
+      gpsResolved: false,
+      hasTakenAt: PhotoService.instance.hasValidTakenAt(asset),
+      isScreenshot: PhotoService.instance.isScreenshot(asset),
+    );
+  }
+
+  List<int> _yearOptions() {
+    final currentYear = DateTime.now().year;
+    final years = <int>{
+      for (var offset = 0; offset <= 20; offset++) currentYear - offset,
+      for (final asset in _assets)
+        if (_validAssetDate(asset) case final DateTime takenAt) takenAt.year,
+    }.toList()
+      ..sort((a, b) => b.compareTo(a));
+    return years;
+  }
+
+  String _filterSummary() {
+    final parts = <String>[];
+    if (_selectedYear == null) {
+      parts.add('全部年份');
+    } else if (_selectedMonth == null) {
+      parts.add('$_selectedYear年');
+    } else {
+      parts.add('$_selectedYear年$_selectedMonth月');
+    }
+    switch (_smartFilter) {
+      case _SmartPhotoFilter.all:
+        break;
+      case _SmartPhotoFilter.withLocation:
+        parts.add('有定位');
+      case _SmartPhotoFilter.footprintReady:
+        parts.add('适合足迹');
+      case _SmartPhotoFilter.recentTravel:
+        parts.add('最近旅行');
+    }
+    if (_excludeScreenshots) parts.add('排除截图');
+    return parts.join(' · ');
+  }
+
+  String _emptyFilterMessage() {
+    if (_hasMoreAssets) {
+      return '当前已扫描照片里没有符合“${_filterSummary()}”的结果，可以继续加载更多历史照片。';
+    }
+    return '当前相册在“${_filterSummary()}”下没有可显示的照片。';
+  }
+
+  String _assetYearLabel(AssetEntity asset) {
+    final takenAt = _validAssetDate(asset);
+    if (takenAt == null) return '拍摄时间未知';
+    return '${takenAt.year}';
+  }
+
+  String _formatAssetDate(AssetEntity asset) {
+    final takenAt = _validAssetDate(asset);
+    if (takenAt == null) return '时间未知';
+    return '${takenAt.year}.${_twoDigits(takenAt.month)}.'
+        '${_twoDigits(takenAt.day)}';
+  }
+
+  DateTime? _validAssetDate(AssetEntity asset) {
+    final seconds = asset.createDateSecond;
+    if (seconds == null || seconds <= 0) return null;
+    return asset.createDateTime;
+  }
+
+  String _twoDigits(int value) => value.toString().padLeft(2, '0');
+
   Widget _buildPhotoLibraryStatusCard(BuildContext context) {
     final permission = _photoLibraryPermission;
     final hasPermissionIssue = permission != null && !permission.hasAccess;
-    final textStyle = Theme.of(context).textTheme.bodySmall?.copyWith(
-          color: AppColors.textSecondary,
-        );
+    final textStyle = Theme.of(
+      context,
+    ).textTheme.bodySmall?.copyWith(color: _secondaryTextColor(context));
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: AppColors.surfaceAlt,
+        color: _surfaceAltColor(context),
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: AppColors.divider, width: 0.5),
+        border: Border.all(color: _outlineColor(context), width: 0.5),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -441,7 +1328,7 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage>
             hasPermissionIssue
                 ? Icons.lock_outline
                 : Icons.photo_library_outlined,
-            color: AppColors.textSecondary,
+            color: _secondaryTextColor(context),
           ),
           const SizedBox(width: 10),
           Expanded(
@@ -461,9 +1348,8 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage>
                     runSpacing: 8,
                     children: [
                       OutlinedButton.icon(
-                        onPressed: () => _request(
-                          requestPermission: permission.canRequest,
-                        ),
+                        onPressed: () =>
+                            _request(requestPermission: permission.canRequest),
                         icon: const Icon(Icons.refresh),
                         label: Text(
                           permission.canRequest ? '请求相册权限' : '重新检查权限',
@@ -491,26 +1377,22 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage>
       margin: const EdgeInsets.fromLTRB(16, 8, 16, 8),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: AppColors.memoryMapTint,
+        color: _surfaceAltColor(context),
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: AppColors.divider, width: 0.5),
+        border: Border.all(color: _outlineColor(context), width: 0.5),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              const Icon(
-                Icons.folder_open_outlined,
-                color: AppColors.primary,
-              ),
+              const Icon(Icons.folder_open_outlined, color: AppColors.primary),
               const SizedBox(width: 10),
               Expanded(
                 child: Text(
                   '本地图片',
                   style: Theme.of(context).textTheme.titleSmall?.copyWith(
                         fontWeight: FontWeight.w700,
-                        color: AppColors.textPrimary,
                       ),
                 ),
               ),
@@ -519,9 +1401,12 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage>
           const SizedBox(height: 4),
           Text(
             '从 Finder、下载、AirDrop、外接硬盘或 iCloud Drive 选择图片，先检查 EXIF 再生成足迹。',
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: AppColors.textSecondary,
-                ),
+            style: Theme.of(
+              context,
+            )
+                .textTheme
+                .bodySmall
+                ?.copyWith(color: _secondaryTextColor(context)),
           ),
           const SizedBox(height: 12),
           Wrap(
@@ -546,32 +1431,120 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage>
   }
 
   Widget _buildSystemAlbumHeader(BuildContext context) {
+    final isLimited = _photoLibraryPermission?.state == PermissionState.limited;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
-      child: Row(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Icon(
-            Icons.photo_library_outlined,
-            size: 18,
-            color: AppColors.primary,
-          ),
-          const SizedBox(width: 6),
-          Text(
-            '系统相册',
-            style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                  fontWeight: FontWeight.w700,
-                  color: AppColors.textPrimary,
+          Row(
+            children: [
+              const Icon(
+                Icons.photo_library_outlined,
+                size: 18,
+                color: AppColors.primary,
+              ),
+              const SizedBox(width: 6),
+              Text(
+                '系统相册',
+                style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  _albumSummary(),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: _secondaryTextColor(context),
+                      ),
                 ),
+              ),
+            ],
           ),
-          const SizedBox(width: 8),
-          Text(
-            '选择后点右上角导入',
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: AppColors.textTertiary,
+          if (isLimited) ...[
+            const SizedBox(height: 4),
+            Row(
+              children: [
+                const Icon(
+                  Icons.info_outline,
+                  size: 14,
+                  color: AppColors.warning,
                 ),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: Text(
+                    '当前是系统相册受限访问，只会显示 macOS 已授权给 Travel Mate 的照片。',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: _secondaryTextColor(context),
+                        ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+          const SizedBox(height: 4),
+          Text(
+            '选择照片后点右上角导入；向下滚动会继续加载更早照片。',
+            style: Theme.of(
+              context,
+            )
+                .textTheme
+                .bodySmall
+                ?.copyWith(color: _secondaryTextColor(context)),
           ),
         ],
       ),
     );
   }
+}
+
+class _PhotoAssetSection {
+  const _PhotoAssetSection({required this.title, required this.assets});
+
+  final String title;
+  final List<AssetEntity> assets;
+}
+
+class _DateRange {
+  const _DateRange({required this.start, required this.end});
+
+  final DateTime start;
+  final DateTime end;
+}
+
+class _AssetFilterFacts {
+  const _AssetFilterFacts({
+    required this.hasGps,
+    required this.gpsResolved,
+    required this.hasTakenAt,
+    required this.isScreenshot,
+  });
+
+  final bool hasGps;
+  final bool gpsResolved;
+  final bool hasTakenAt;
+  final bool isScreenshot;
+
+  _AssetFilterFacts copyWith({
+    bool? hasGps,
+    bool? gpsResolved,
+    bool? hasTakenAt,
+    bool? isScreenshot,
+  }) {
+    return _AssetFilterFacts(
+      hasGps: hasGps ?? this.hasGps,
+      gpsResolved: gpsResolved ?? this.gpsResolved,
+      hasTakenAt: hasTakenAt ?? this.hasTakenAt,
+      isScreenshot: isScreenshot ?? this.isScreenshot,
+    );
+  }
+}
+
+class _PhotoGridZoomIntent extends Intent {
+  const _PhotoGridZoomIntent(this.action);
+
+  final _PhotoGridZoomAction action;
 }

@@ -25,10 +25,22 @@ class AppTheme {
     required Color surface,
   }) {
     final isLight = brightness == Brightness.light;
+    final onSurface = isLight ? AppColors.textPrimary : const Color(0xFFE7ECE6);
+    final onSurfaceVariant =
+        isLight ? AppColors.textSecondary : const Color(0xFFB8C6BA);
+    final onSurfaceMuted =
+        isLight ? AppColors.textTertiary : const Color(0xFF93A196);
+    final surfaceAlt = isLight ? AppColors.surfaceAlt : const Color(0xFF303A33);
+    final outline = isLight ? AppColors.divider : const Color(0xFF657267);
+    final primary = isLight ? AppColors.primary : const Color(0xFF94C7AE);
+    final selectedSurface =
+        isLight ? AppColors.primaryLight : const Color(0xFF355A49);
+    final onSelectedSurface =
+        isLight ? AppColors.textPrimary : const Color(0xFFEAF3EA);
 
     final colorScheme = ColorScheme(
       brightness: brightness,
-      primary: AppColors.primary,
+      primary: primary,
       onPrimary: AppColors.textOnPrimary,
       secondary: AppColors.secondary,
       onSecondary: AppColors.textPrimary,
@@ -37,10 +49,24 @@ class AppTheme {
       error: AppColors.error,
       onError: AppColors.textOnPrimary,
       surface: surface,
-      onSurface: isLight ? AppColors.textPrimary : const Color(0xFFE6E9E2),
-      surfaceContainerHighest:
-          isLight ? AppColors.surfaceAlt : const Color(0xFF2C332E),
-      outline: isLight ? AppColors.divider : const Color(0xFF3A413C),
+      onSurface: onSurface,
+      onSurfaceVariant: onSurfaceVariant,
+      surfaceContainerHighest: surfaceAlt,
+      outline: outline,
+    );
+    final textTheme = TextTheme(
+      displayLarge: AppTextStyles.h1.copyWith(color: onSurface),
+      displayMedium: AppTextStyles.h2.copyWith(color: onSurface),
+      headlineMedium: AppTextStyles.h3.copyWith(color: onSurface),
+      titleLarge: AppTextStyles.h3.copyWith(color: onSurface),
+      titleMedium: AppTextStyles.bodyLarge.copyWith(color: onSurface),
+      titleSmall: AppTextStyles.bodyMedium.copyWith(color: onSurface),
+      bodyLarge: AppTextStyles.bodyLarge.copyWith(color: onSurface),
+      bodyMedium: AppTextStyles.bodyMedium.copyWith(color: onSurface),
+      bodySmall: AppTextStyles.bodySmall.copyWith(color: onSurfaceVariant),
+      labelLarge: AppTextStyles.button.copyWith(color: onSurface),
+      labelMedium: AppTextStyles.bodySmall.copyWith(color: onSurfaceVariant),
+      labelSmall: AppTextStyles.caption.copyWith(color: onSurfaceMuted),
     );
 
     return ThemeData(
@@ -56,9 +82,7 @@ class AppTheme {
         elevation: 0,
         scrolledUnderElevation: 0,
         centerTitle: false,
-        titleTextStyle: AppTextStyles.h3.copyWith(
-          color: colorScheme.onSurface,
-        ),
+        titleTextStyle: AppTextStyles.h3.copyWith(color: onSurface),
         systemOverlayStyle:
             isLight ? SystemUiOverlayStyle.dark : SystemUiOverlayStyle.light,
       ),
@@ -69,26 +93,24 @@ class AppTheme {
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(8),
           side: BorderSide(
-            color: colorScheme.outline,
+            color: outline,
             width: 0.5,
           ),
         ),
       ),
       bottomNavigationBarTheme: BottomNavigationBarThemeData(
         backgroundColor: surface,
-        selectedItemColor: AppColors.primary,
-        unselectedItemColor: AppColors.textTertiary,
+        selectedItemColor: primary,
+        unselectedItemColor: onSurfaceMuted,
         type: BottomNavigationBarType.fixed,
         elevation: 0,
         showUnselectedLabels: true,
       ),
       navigationBarTheme: NavigationBarThemeData(
         backgroundColor: surface,
-        indicatorColor: AppColors.primaryLight.withValues(alpha: 0.5),
+        indicatorColor: selectedSurface,
         labelTextStyle: WidgetStatePropertyAll(
-          AppTextStyles.caption.copyWith(
-            color: colorScheme.onSurface,
-          ),
+          AppTextStyles.caption.copyWith(color: onSurface),
         ),
         height: 64,
         elevation: 0,
@@ -106,10 +128,10 @@ class AppTheme {
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
-          foregroundColor: AppColors.primary,
-          side: const BorderSide(color: AppColors.primary),
+          foregroundColor: primary,
+          side: BorderSide(color: primary),
           textStyle: AppTextStyles.button.copyWith(
-            color: AppColors.primary,
+            color: primary,
           ),
           minimumSize: const Size(0, 48),
           shape: RoundedRectangleBorder(
@@ -119,10 +141,31 @@ class AppTheme {
       ),
       textButtonTheme: TextButtonThemeData(
         style: TextButton.styleFrom(
-          foregroundColor: AppColors.primary,
+          foregroundColor: primary,
           textStyle: AppTextStyles.button.copyWith(
-            color: AppColors.primary,
+            color: primary,
           ),
+        ),
+      ),
+      segmentedButtonTheme: SegmentedButtonThemeData(
+        style: ButtonStyle(
+          foregroundColor: WidgetStateProperty.resolveWith((states) {
+            return states.contains(WidgetState.selected)
+                ? onSelectedSurface
+                : onSurfaceVariant;
+          }),
+          backgroundColor: WidgetStateProperty.resolveWith((states) {
+            return states.contains(WidgetState.selected)
+                ? selectedSurface
+                : surface;
+          }),
+          side: WidgetStatePropertyAll(BorderSide(color: outline)),
+          textStyle: const WidgetStatePropertyAll(AppTextStyles.bodySmall),
+          iconColor: WidgetStateProperty.resolveWith((states) {
+            return states.contains(WidgetState.selected)
+                ? onSelectedSurface
+                : onSurfaceVariant;
+          }),
         ),
       ),
       inputDecorationTheme: InputDecorationTheme(
@@ -132,48 +175,81 @@ class AppTheme {
           horizontal: 16,
           vertical: 14,
         ),
+        labelStyle: AppTextStyles.bodyMedium.copyWith(
+          color: onSurfaceVariant,
+        ),
+        floatingLabelStyle: AppTextStyles.bodyMedium.copyWith(
+          color: primary,
+          fontWeight: FontWeight.w600,
+        ),
         hintStyle: AppTextStyles.bodyMedium.copyWith(
-          color: AppColors.textTertiary,
+          color: onSurfaceMuted,
+        ),
+        helperStyle: AppTextStyles.bodySmall.copyWith(
+          color: onSurfaceVariant,
+        ),
+        prefixIconColor: onSurfaceVariant,
+        suffixIconColor: onSurfaceVariant,
+        counterStyle: AppTextStyles.caption.copyWith(
+          color: onSurfaceMuted,
         ),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(8),
-          borderSide: BorderSide(color: colorScheme.outline),
+          borderSide: BorderSide(color: outline),
         ),
         enabledBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(8),
-          borderSide: BorderSide(color: colorScheme.outline),
+          borderSide: BorderSide(color: outline),
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(8),
-          borderSide: const BorderSide(
-            color: AppColors.primary,
+          borderSide: BorderSide(
+            color: primary,
             width: 1.5,
           ),
         ),
       ),
       chipTheme: ChipThemeData(
-        backgroundColor: AppColors.surfaceAlt,
-        side: BorderSide.none,
-        labelStyle: AppTextStyles.bodySmall,
+        backgroundColor: surfaceAlt,
+        selectedColor: selectedSurface,
+        disabledColor: surfaceAlt.withValues(alpha: 0.45),
+        side: BorderSide(color: outline),
+        labelStyle: AppTextStyles.bodySmall.copyWith(
+          color: onSurfaceVariant,
+        ),
+        secondaryLabelStyle: AppTextStyles.bodySmall.copyWith(
+          color: onSelectedSurface,
+        ),
+        checkmarkColor: onSelectedSurface,
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(20),
         ),
       ),
       dividerTheme: DividerThemeData(
-        color: colorScheme.outline,
+        color: outline,
         thickness: 0.5,
         space: 1,
       ),
-      textTheme: const TextTheme(
-        displayLarge: AppTextStyles.h1,
-        displayMedium: AppTextStyles.h2,
-        headlineMedium: AppTextStyles.h3,
-        bodyLarge: AppTextStyles.bodyLarge,
-        bodyMedium: AppTextStyles.bodyMedium,
-        bodySmall: AppTextStyles.bodySmall,
-        labelSmall: AppTextStyles.caption,
+      dialogTheme: DialogThemeData(
+        backgroundColor: surface,
+        titleTextStyle: textTheme.headlineMedium,
+        contentTextStyle: textTheme.bodyMedium,
       ),
+      bottomSheetTheme: BottomSheetThemeData(
+        backgroundColor: surface,
+        modalBackgroundColor: surface,
+      ),
+      popupMenuTheme: PopupMenuThemeData(
+        color: surface,
+        textStyle: textTheme.bodyMedium,
+      ),
+      textSelectionTheme: TextSelectionThemeData(
+        cursorColor: primary,
+        selectionColor: primary.withValues(alpha: isLight ? 0.22 : 0.34),
+      ),
+      textTheme: textTheme,
+      primaryTextTheme: textTheme,
     );
   }
 }
