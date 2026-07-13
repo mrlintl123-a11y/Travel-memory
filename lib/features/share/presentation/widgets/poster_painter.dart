@@ -314,9 +314,7 @@ class PosterPainter extends CustomPainter {
     }
 
     // 底部信息
-    final ymd = fp.visitedAt != null
-        ? DateFormat('yyyy.MM.dd').format(fp.visitedAt!)
-        : DateFormat('yyyy.MM.dd').format(DateTime.now());
+    final ymd = fp.visitTime.label;
     final dateTp = _text(
       '📅 $ymd',
       size: 20,

@@ -70,22 +70,31 @@ class _EmptyMemoryIllustration extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     return SizedBox(
       width: 148,
       height: 118,
       child: CustomPaint(
-        painter: _EmptyMemoryPainter(accentColor: accentColor),
+        painter: _EmptyMemoryPainter(
+          accentColor: accentColor,
+          paperColor: colors.surfaceContainerHighest,
+          borderColor: colors.outline,
+          routeColor: colors.primary,
+          warmColor: colors.secondary,
+        ),
         child: Center(
           child: Container(
             width: 72,
             height: 72,
             decoration: BoxDecoration(
-              color: AppColors.surface,
+              color: colors.surface,
               borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: AppColors.divider, width: 0.7),
+              border: Border.all(color: colors.outline, width: 0.7),
               boxShadow: [
                 BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.04),
+                  color: colors.shadow.withValues(
+                    alpha: colors.brightness == Brightness.dark ? 0.28 : 0.08,
+                  ),
                   blurRadius: 12,
                   offset: const Offset(0, 4),
                 ),
@@ -100,25 +109,34 @@ class _EmptyMemoryIllustration extends StatelessWidget {
 }
 
 class _EmptyMemoryPainter extends CustomPainter {
-  const _EmptyMemoryPainter({required this.accentColor});
+  const _EmptyMemoryPainter({
+    required this.accentColor,
+    required this.paperColor,
+    required this.borderColor,
+    required this.routeColor,
+    required this.warmColor,
+  });
 
   final Color accentColor;
+  final Color paperColor;
+  final Color borderColor;
+  final Color routeColor;
+  final Color warmColor;
 
   @override
   void paint(Canvas canvas, Size size) {
-    final paperPaint = Paint()..color = AppColors.paper;
+    final paperPaint = Paint()..color = paperColor;
     final borderPaint = Paint()
-      ..color = AppColors.divider.withValues(alpha: 0.72)
+      ..color = borderColor.withValues(alpha: 0.72)
       ..style = PaintingStyle.stroke
       ..strokeWidth = 0.8;
     final routePaint = Paint()
-      ..color = AppColors.memoryRoute.withValues(alpha: 0.42)
+      ..color = routeColor.withValues(alpha: 0.42)
       ..style = PaintingStyle.stroke
       ..strokeWidth = 2
       ..strokeCap = StrokeCap.round;
     final accentPaint = Paint()..color = accentColor.withValues(alpha: 0.82);
-    final warmPaint = Paint()
-      ..color = AppColors.memoryPhotoBadge.withValues(alpha: 0.78);
+    final warmPaint = Paint()..color = warmColor.withValues(alpha: 0.78);
 
     final leftPhoto = RRect.fromRectAndRadius(
       const Rect.fromLTWH(8, 18, 48, 58),
@@ -156,5 +174,9 @@ class _EmptyMemoryPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _EmptyMemoryPainter oldDelegate) =>
-      oldDelegate.accentColor != accentColor;
+      oldDelegate.accentColor != accentColor ||
+      oldDelegate.paperColor != paperColor ||
+      oldDelegate.borderColor != borderColor ||
+      oldDelegate.routeColor != routeColor ||
+      oldDelegate.warmColor != warmColor;
 }

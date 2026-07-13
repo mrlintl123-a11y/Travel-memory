@@ -5,13 +5,17 @@ import 'package:go_router/go_router.dart';
 import '../../../../app/routes/route_names.dart';
 import '../../../../app/theme/app_colors.dart';
 import '../../../../core/providers/repository_providers.dart';
-import '../../../../data/models/footprint.dart';
+import '../../../../core/services/photo_metadata_management_service.dart';
+import '../../../../core/services/place_search_service.dart';
+import '../../../../data/models/flexible_time.dart';
+import '../../../../data/models/location_metadata.dart';
 import '../../../../data/models/photo.dart';
 import '../../../../shared/widgets/empty_view.dart';
 import '../../../../shared/widgets/travel_image.dart';
+import '../widgets/place_search_dialog.dart';
 
 bool canCreatePhotoFootprint(Photo photo) {
-  return photo.hasGps && photo.takenAt != null;
+  return canGenerateFootprintFromPhoto(photo);
 }
 
 /// 照片导入后的待确认足迹页。
@@ -28,7 +32,8 @@ class PhotoFootprintDraftPage extends ConsumerStatefulWidget {
 class _PhotoFootprintDraftPageState
     extends ConsumerState<PhotoFootprintDraftPage> {
   final Set<String> _selected = {};
-  final Map<String, TextEditingController> _nameCtrls = {};
+  final Map<String, _PhotoDraftControllers> _draftByPhoto = {};
+  final _managementService = const PhotoMetadataManagementService();
 
   @override
   void initState() {
@@ -38,52 +43,146 @@ class _PhotoFootprintDraftPageState
 
   @override
   void dispose() {
-    for (final ctrl in _nameCtrls.values) {
-      ctrl.dispose();
+    for (final draft in _draftByPhoto.values) {
+      draft.dispose();
     }
     super.dispose();
   }
 
-  TextEditingController _controllerFor(Photo photo, int index) {
-    return _nameCtrls.putIfAbsent(
+  _PhotoDraftControllers _draftFor(Photo photo, int index) {
+    return _draftByPhoto.putIfAbsent(
       photo.id,
-      () => TextEditingController(text: _defaultName(photo, index)),
+      () => _PhotoDraftControllers.fromPhoto(
+        photo,
+        defaultName: _defaultName(photo, index),
+        onChanged: () {
+          if (mounted) setState(() {});
+        },
+      ),
+    );
+  }
+
+  Photo _effectivePhoto(Photo photo, int index) {
+    final draft = _draftFor(photo, index);
+    final time = draft.takenAt == null
+        ? photo.captureTime
+        : FlexibleTime.exact(draft.takenAt!);
+    final replaceLocation = draft.replacesLocationMetadata;
+    return photo.withEditedMetadata(
+      lat: draft.hasBothCoordinates ? draft.lat : photo.lat,
+      lng: draft.hasBothCoordinates ? draft.lng : photo.lng,
+      locationSource: draft.locationSource ?? photo.locationSource,
+      locationName: draft.placeName ?? photo.locationName ?? photo.note,
+      locationCity: replaceLocation
+          ? draft.locationCity
+          : draft.locationCity ?? photo.locationCity,
+      locationRegion: replaceLocation
+          ? draft.locationRegion
+          : draft.locationRegion ?? photo.locationRegion,
+      locationCountry: replaceLocation
+          ? draft.locationCountry
+          : draft.locationCountry ?? photo.locationCountry,
+      locationAddress: replaceLocation
+          ? draft.locationAddress
+          : draft.locationAddress ?? photo.locationAddress,
+      locationCountryCode: replaceLocation
+          ? draft.locationCountryCode
+          : draft.locationCountryCode ?? photo.locationCountryCode,
+      locationAdministrativeArea: replaceLocation
+          ? draft.locationAdministrativeArea
+          : draft.locationAdministrativeArea ??
+              photo.locationAdministrativeArea,
+      locationSubAdministrativeArea: replaceLocation
+          ? draft.locationSubAdministrativeArea
+          : draft.locationSubAdministrativeArea ??
+              photo.locationSubAdministrativeArea,
+      locationDistrict: replaceLocation
+          ? draft.locationDistrict
+          : draft.locationDistrict ?? photo.locationDistrict,
+      geocodingStatus:
+          replaceLocation ? draft.geocodingStatus : photo.geocodingStatus,
+      geocodedAt: replaceLocation ? draft.geocodedAt : photo.geocodedAt,
+      geocodingProvider:
+          replaceLocation ? draft.geocodingProvider : photo.geocodingProvider,
+      coordinateSystem:
+          replaceLocation ? draft.coordinateSystem : photo.coordinateSystem,
+      replaceExtendedLocationMetadata: replaceLocation,
+      captureTime: time,
     );
   }
 
   Future<void> _createFootprints(List<Photo> photos) async {
-    final footprintRepo = ref.read(footprintRepositoryProvider);
     final photoRepo = ref.read(photoRepositoryProvider);
+    final footprintRepo = ref.read(footprintRepositoryProvider);
     var created = 0;
 
     for (var i = 0; i < photos.length; i++) {
       final photo = photos[i];
-      if (!_selected.contains(photo.id) || !canCreatePhotoFootprint(photo)) {
+      final effectivePhoto = _effectivePhoto(photo, i);
+      if (!_selected.contains(photo.id) ||
+          !canCreatePhotoFootprint(effectivePhoto)) {
         continue;
       }
-      final name = _controllerFor(photo, i).text.trim();
-      final footprint = await footprintRepo.create(
-        Footprint(
-          id: '',
-          name: name.isEmpty ? _defaultName(photo, i) : name,
-          lat: photo.lat!,
-          lng: photo.lng!,
-          type: FootprintType.attraction,
-          note: '由旅行照片生成',
-          photoIds: [photo.id],
-          visitedAt: photo.takenAt!,
-          createdAt: DateTime.now(),
-        ),
+      final draft = _draftFor(photo, i);
+      final name = draft.nameCtrl.text.trim();
+      final readyPhoto = effectivePhoto.withEditedMetadata(
+        lat: effectivePhoto.lat,
+        lng: effectivePhoto.lng,
+        locationSource: effectivePhoto.locationSource,
+        locationName: name.isEmpty ? _defaultName(photo, i) : name,
+        locationCity: effectivePhoto.locationCity,
+        locationRegion: effectivePhoto.locationRegion,
+        locationCountry: effectivePhoto.locationCountry,
+        captureTime: effectivePhoto.captureTime,
       );
-      await photoRepo.update(photo.copyWith(footprintId: footprint.id));
+      await photoRepo.update(readyPhoto);
+      await _managementService.generateFootprint(
+        photo: readyPhoto,
+        photoRepository: photoRepo,
+        footprintRepository: footprintRepo,
+      );
       created++;
     }
 
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('已生成 $created 个照片足迹')),
-    );
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text('已生成 $created 个照片足迹')));
     context.go(RouteNames.map);
+  }
+
+  Future<void> _searchLocation(Photo photo, int index) async {
+    final effectivePhoto = _effectivePhoto(photo, index);
+    final place = await showPlaceSearchDialog(
+      context,
+      proximityHint: PlaceSearchProximity.validOrNull(
+        effectivePhoto.lat,
+        effectivePhoto.lng,
+      ),
+    );
+    if (place == null || !mounted) return;
+    _draftFor(photo, index).applyPlace(place);
+  }
+
+  Future<void> _applyBatchLocation(List<Photo> photos) async {
+    final targets = <({Photo photo, int index})>[];
+    for (var index = 0; index < photos.length; index++) {
+      final photo = _effectivePhoto(photos[index], index);
+      if (_selected.contains(photo.id) && !photo.hasGps) {
+        targets.add((photo: photos[index], index: index));
+      }
+    }
+    if (targets.isEmpty) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('已选照片中没有缺少定位的照片')));
+      return;
+    }
+    final place = await showPlaceSearchDialog(context);
+    if (place == null || !mounted) return;
+    for (final target in targets) {
+      _draftFor(target.photo, target.index).applyPlace(place);
+    }
   }
 
   @override
@@ -91,12 +190,24 @@ class _PhotoFootprintDraftPageState
     final photoRepo = ref.watch(photoRepositoryProvider);
     final allPhotos =
         widget.photoIds.map(photoRepo.getById).whereType<Photo>().toList();
-    final photos = allPhotos.where(canCreatePhotoFootprint).toList();
-    final missingTakenAtCount = allPhotos
-        .where((photo) => photo.hasGps && photo.takenAt == null)
+    final photos = allPhotos;
+    final effectivePhotos = <Photo>[
+      for (var i = 0; i < photos.length; i++) _effectivePhoto(photos[i], i),
+    ];
+    final missingGpsCount =
+        effectivePhotos.where((photo) => !photo.hasGps).length;
+    final missingTakenAtCount = effectivePhotos
+        .where((photo) => photo.captureTime.needsMoreDetail)
         .length;
-    final selectedCount =
-        photos.where((photo) => _selected.contains(photo.id)).length;
+    final selectedCount = effectivePhotos
+        .where(
+          (photo) =>
+              _selected.contains(photo.id) && canCreatePhotoFootprint(photo),
+        )
+        .length;
+    final selectedMissingGpsCount = effectivePhotos
+        .where((photo) => _selected.contains(photo.id) && !photo.hasGps)
+        .length;
 
     if (photos.isEmpty) {
       return Scaffold(
@@ -104,9 +215,7 @@ class _PhotoFootprintDraftPageState
         body: EmptyView(
           icon: Icons.add_location_alt_outlined,
           title: '没有可生成足迹的照片',
-          subtitle: missingTakenAtCount > 0
-              ? '有 $missingTakenAtCount 张照片缺少拍摄时间，无法自动生成足迹'
-              : '带 GPS 和拍摄时间的旅行照片会在这里等待确认',
+          subtitle: '导入照片不存在或已被删除',
           action: FilledButton.icon(
             onPressed: () => context.go(RouteNames.photoImport),
             icon: const Icon(Icons.photo_library_outlined),
@@ -139,14 +248,11 @@ class _PhotoFootprintDraftPageState
             ),
             child: Row(
               children: [
-                const Icon(
-                  Icons.route_outlined,
-                  color: AppColors.primary,
-                ),
+                const Icon(Icons.route_outlined, color: AppColors.primary),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(
-                    '确认地点名称后，照片会变成地图上的圆点足迹。',
+                    '只要确认有效地点坐标即可生成足迹；拍摄时间可以未知或稍后补充。',
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
                 ),
@@ -154,6 +260,26 @@ class _PhotoFootprintDraftPageState
             ),
           ),
           const SizedBox(height: 12),
+          if (selectedMissingGpsCount > 0) ...[
+            OutlinedButton.icon(
+              onPressed: () => _applyBatchLocation(photos),
+              icon: const Icon(Icons.add_location_alt_outlined),
+              label: Text('为已选的 $selectedMissingGpsCount 张照片批量补地点'),
+            ),
+            const SizedBox(height: 12),
+          ],
+          if (missingGpsCount > 0) ...[
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: AppColors.warning.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: AppColors.divider, width: 0.5),
+              ),
+              child: Text('有 $missingGpsCount 张照片缺少定位，可手动补充地点。'),
+            ),
+            const SizedBox(height: 12),
+          ],
           if (missingTakenAtCount > 0) ...[
             Container(
               padding: const EdgeInsets.all(14),
@@ -164,14 +290,11 @@ class _PhotoFootprintDraftPageState
               ),
               child: Row(
                 children: [
-                  const Icon(
-                    Icons.schedule_outlined,
-                    color: AppColors.warning,
-                  ),
+                  const Icon(Icons.schedule_outlined, color: AppColors.warning),
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text(
-                      '已跳过 $missingTakenAtCount 张缺少拍摄时间的照片，无法自动生成足迹。',
+                      '有 $missingTakenAtCount 张照片时间未知，仍可生成足迹；不会使用当前时间代替。',
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
                   ),
@@ -185,7 +308,9 @@ class _PhotoFootprintDraftPageState
               photo: photos[i],
               index: i,
               selected: _selected.contains(photos[i].id),
-              controller: _controllerFor(photos[i], i),
+              draft: _draftFor(photos[i], i),
+              effectivePhoto: effectivePhotos[i],
+              onSearchLocation: () => _searchLocation(photos[i], i),
               onSelected: (selected) {
                 setState(() {
                   if (selected) {
@@ -217,14 +342,18 @@ class _DraftPhotoCard extends StatelessWidget {
     required this.photo,
     required this.index,
     required this.selected,
-    required this.controller,
+    required this.draft,
+    required this.effectivePhoto,
+    required this.onSearchLocation,
     required this.onSelected,
   });
 
   final Photo photo;
   final int index;
   final bool selected;
-  final TextEditingController controller;
+  final _PhotoDraftControllers draft;
+  final Photo effectivePhoto;
+  final VoidCallback onSearchLocation;
   final ValueChanged<bool> onSelected;
 
   @override
@@ -244,11 +373,8 @@ class _DraftPhotoCard extends StatelessWidget {
                   height: 92,
                   borderRadius: BorderRadius.circular(8),
                 ),
-                const Positioned(
-                  right: 6,
-                  bottom: 6,
-                  child: _GpsBadge(),
-                ),
+                if (effectivePhoto.hasGps)
+                  const Positioned(right: 6, bottom: 6, child: _GpsBadge()),
               ],
             ),
             const SizedBox(width: 12),
@@ -275,16 +401,75 @@ class _DraftPhotoCard extends StatelessWidget {
                     ],
                   ),
                   TextField(
-                    controller: controller,
+                    controller: draft.nameCtrl,
                     decoration: const InputDecoration(
                       labelText: '地点名称',
                       isDense: true,
                     ),
                   ),
                   const SizedBox(height: 8),
+                  if (!effectivePhoto.hasGps)
+                    Text(
+                      '缺少定位，可手动补充地点',
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: AppColors.warning,
+                            fontWeight: FontWeight.w600,
+                          ),
+                    ),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      onPressed: onSearchLocation,
+                      icon: const Icon(Icons.travel_explore),
+                      label: const Text('搜索地点并选择候选坐标'),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: draft.latCtrl,
+                          decoration: const InputDecoration(
+                            labelText: '纬度（WGS84）',
+                            isDense: true,
+                          ),
+                          keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true,
+                            signed: true,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          controller: draft.lngCtrl,
+                          decoration: const InputDecoration(
+                            labelText: '经度（WGS84）',
+                            isDense: true,
+                          ),
+                          keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true,
+                            signed: true,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: draft.takenAtCtrl,
+                    decoration: const InputDecoration(
+                      labelText: '拍摄时间',
+                      hintText: '例如 2026-07-05 14:30',
+                      isDense: true,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
                   Text(
-                    '${photo.lat!.toStringAsFixed(5)}, '
-                    '${photo.lng!.toStringAsFixed(5)}',
+                    canCreatePhotoFootprint(effectivePhoto)
+                        ? '已有有效定位，可以生成足迹；拍摄时间可选。'
+                        : '必须先补齐有效定位；拍摄时间不再是生成条件。',
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
                 ],
@@ -294,6 +479,174 @@ class _DraftPhotoCard extends StatelessWidget {
         ),
       ),
     );
+  }
+}
+
+class _PhotoDraftControllers {
+  _PhotoDraftControllers({
+    required this.nameCtrl,
+    required this.takenAtCtrl,
+    required this.latCtrl,
+    required this.lngCtrl,
+    required VoidCallback onChanged,
+    this.locationSource,
+  }) : _onChanged = onChanged {
+    nameCtrl.addListener(_onChanged);
+    takenAtCtrl.addListener(_onChanged);
+    latCtrl.addListener(_onCoordinateChanged);
+    lngCtrl.addListener(_onCoordinateChanged);
+  }
+
+  factory _PhotoDraftControllers.fromPhoto(
+    Photo photo, {
+    required String defaultName,
+    required VoidCallback onChanged,
+  }) {
+    return _PhotoDraftControllers(
+      nameCtrl: TextEditingController(text: defaultName),
+      takenAtCtrl: TextEditingController(
+        text: photo.takenAt == null ? '' : _formatDateTime(photo.takenAt!),
+      ),
+      latCtrl: TextEditingController(
+        text: photo.lat == null ? '' : photo.lat!.toStringAsFixed(6),
+      ),
+      lngCtrl: TextEditingController(
+        text: photo.lng == null ? '' : photo.lng!.toStringAsFixed(6),
+      ),
+      locationSource: photo.locationSource,
+      onChanged: onChanged,
+    );
+  }
+
+  final TextEditingController nameCtrl;
+  final TextEditingController takenAtCtrl;
+  final TextEditingController latCtrl;
+  final TextEditingController lngCtrl;
+  final VoidCallback _onChanged;
+  PhotoLocationSource? locationSource;
+  String? locationCity;
+  String? locationRegion;
+  String? locationCountry;
+  String? locationAddress;
+  String? locationCountryCode;
+  String? locationAdministrativeArea;
+  String? locationSubAdministrativeArea;
+  String? locationDistrict;
+  GeocodingStatus geocodingStatus = GeocodingStatus.notRequested;
+  DateTime? geocodedAt;
+  String? geocodingProvider;
+  CoordinateReferenceSystem coordinateSystem = CoordinateReferenceSystem.wgs84;
+  bool replacesLocationMetadata = false;
+  bool _applyingPlace = false;
+
+  String? get placeName {
+    final value = nameCtrl.text.trim();
+    return value.isEmpty ? null : value;
+  }
+
+  DateTime? get takenAt => _parseDateTime(takenAtCtrl.text);
+  double? get lat => _parseCoordinate(latCtrl.text, min: -90, max: 90);
+  double? get lng => _parseCoordinate(lngCtrl.text, min: -180, max: 180);
+
+  bool get hasBothCoordinates {
+    final latitude = lat;
+    final longitude = lng;
+    if (latitude == null || longitude == null) return false;
+    return !(latitude == 0 && longitude == 0);
+  }
+
+  void applyPlace(PlaceSearchResult place) {
+    final normalized = place.normalizedForDatabase();
+    _applyingPlace = true;
+    nameCtrl.text = normalized.name;
+    latCtrl.text = normalized.lat.toStringAsFixed(6);
+    lngCtrl.text = normalized.lng.toStringAsFixed(6);
+    locationSource = PhotoLocationSource.geocoded;
+    locationCity = normalized.city;
+    locationRegion = normalized.administrativeArea ?? normalized.region;
+    locationCountry = normalized.country;
+    locationAddress = normalized.address;
+    locationCountryCode = normalized.countryCode;
+    locationAdministrativeArea = normalized.administrativeArea;
+    locationSubAdministrativeArea = normalized.subAdministrativeArea;
+    locationDistrict = normalized.district;
+    geocodingStatus = GeocodingStatus.success;
+    geocodedAt = DateTime.now();
+    geocodingProvider = normalized.provider;
+    coordinateSystem = CoordinateReferenceSystem.wgs84;
+    replacesLocationMetadata = true;
+    _applyingPlace = false;
+    _onChanged();
+  }
+
+  void _onCoordinateChanged() {
+    if (!_applyingPlace) {
+      locationSource = PhotoLocationSource.manual;
+      locationCity = null;
+      locationRegion = null;
+      locationCountry = null;
+      locationAddress = null;
+      locationCountryCode = null;
+      locationAdministrativeArea = null;
+      locationSubAdministrativeArea = null;
+      locationDistrict = null;
+      geocodingStatus = GeocodingStatus.notRequested;
+      geocodedAt = null;
+      geocodingProvider = null;
+      coordinateSystem = CoordinateReferenceSystem.wgs84;
+      replacesLocationMetadata = true;
+    }
+    _onChanged();
+  }
+
+  void dispose() {
+    nameCtrl.removeListener(_onChanged);
+    takenAtCtrl.removeListener(_onChanged);
+    latCtrl.removeListener(_onCoordinateChanged);
+    lngCtrl.removeListener(_onCoordinateChanged);
+    nameCtrl.dispose();
+    takenAtCtrl.dispose();
+    latCtrl.dispose();
+    lngCtrl.dispose();
+  }
+
+  static String _formatDateTime(DateTime date) {
+    return '${date.year.toString().padLeft(4, '0')}-'
+        '${date.month.toString().padLeft(2, '0')}-'
+        '${date.day.toString().padLeft(2, '0')} '
+        '${date.hour.toString().padLeft(2, '0')}:'
+        '${date.minute.toString().padLeft(2, '0')}';
+  }
+
+  static DateTime? _parseDateTime(String value) {
+    final match = RegExp(
+      r'^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[ T](\d{1,2}):(\d{1,2}))?$',
+    ).firstMatch(value.trim());
+    if (match == null) return null;
+    final year = int.parse(match.group(1)!);
+    final month = int.parse(match.group(2)!);
+    final day = int.parse(match.group(3)!);
+    final hour = int.tryParse(match.group(4) ?? '0') ?? 0;
+    final minute = int.tryParse(match.group(5) ?? '0') ?? 0;
+    if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+    if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return null;
+    final parsed = DateTime(year, month, day, hour, minute);
+    if (parsed.year != year || parsed.month != month || parsed.day != day) {
+      return null;
+    }
+    return parsed;
+  }
+
+  static double? _parseCoordinate(
+    String value, {
+    required double min,
+    required double max,
+  }) {
+    final coordinate = double.tryParse(value.trim());
+    if (coordinate == null || coordinate < min || coordinate > max) {
+      return null;
+    }
+    return coordinate;
   }
 }
 

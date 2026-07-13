@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../app/theme/app_colors.dart';
+import '../../../../app/theme/app_theme_tokens.dart';
 import '../../../../core/providers/repository_providers.dart';
 import '../../../../core/services/external_link_service.dart';
 import '../../../../data/models/curated_guide.dart';
@@ -62,6 +63,7 @@ class _DestinationRail extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     return SizedBox(
       height: 118,
       child: ListView.separated(
@@ -74,12 +76,9 @@ class _DestinationRail extends StatelessWidget {
             width: 170,
             padding: const EdgeInsets.all(14),
             decoration: BoxDecoration(
-              color: Color.alphaBlend(
-                item.$3.withValues(alpha: 0.12),
-                AppColors.surface,
-              ),
+              color: colors.softTint(item.$3, alpha: 0.12),
               borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: AppColors.divider, width: 0.5),
+              border: Border.all(color: colors.outline, width: 0.5),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -88,12 +87,17 @@ class _DestinationRail extends StatelessWidget {
                 const Spacer(),
                 Text(
                   item.$1,
-                  style: Theme.of(context).textTheme.titleMedium,
+                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                        color: colors.onSurface,
+                        fontWeight: FontWeight.w700,
+                      ),
                 ),
                 const SizedBox(height: 4),
                 Text(
                   item.$2,
-                  style: Theme.of(context).textTheme.bodySmall,
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: colors.onSurfaceVariant,
+                      ),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
@@ -124,6 +128,7 @@ class _CuratedGuideCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final coverColor = Color(guide.coverColorValue);
+    final colors = Theme.of(context).colorScheme;
     return Card(
       child: InkWell(
         borderRadius: BorderRadius.circular(8),
@@ -136,7 +141,10 @@ class _CuratedGuideCard extends StatelessWidget {
               Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  _GuideCover(color: coverColor, destination: guide.destination),
+                  _GuideCover(
+                    color: coverColor,
+                    destination: guide.destination,
+                  ),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Column(
@@ -152,7 +160,7 @@ class _CuratedGuideCard extends StatelessWidget {
                                 style: Theme.of(context)
                                     .textTheme
                                     .bodySmall
-                                    ?.copyWith(color: AppColors.textSecondary),
+                                    ?.copyWith(color: colors.onSurfaceVariant),
                               ),
                             ),
                           ],
@@ -226,19 +234,21 @@ class _GuideCover extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final accent = colors.accentGraphic(color);
     return Container(
       width: 86,
       height: 106,
       decoration: BoxDecoration(
-        color: Color.alphaBlend(color.withValues(alpha: 0.18), AppColors.paper),
+        color: colors.softTint(color, alpha: 0.16),
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: AppColors.divider, width: 0.5),
+        border: Border.all(color: colors.outline, width: 0.5),
       ),
       child: Stack(
         children: [
           Positioned.fill(
             child: CustomPaint(
-              painter: _GuideCoverPainter(color: color),
+              painter: _GuideCoverPainter(color: accent),
             ),
           ),
           Positioned(
@@ -248,7 +258,7 @@ class _GuideCover extends StatelessWidget {
             child: Text(
               destination,
               style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                    color: AppColors.textPrimary,
+                    color: colors.onSurface,
                     fontWeight: FontWeight.w700,
                   ),
               maxLines: 1,
@@ -296,16 +306,17 @@ class _SourcePill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       decoration: BoxDecoration(
-        color: AppColors.memorySticker,
+        color: colors.secondaryContainer,
         borderRadius: BorderRadius.circular(8),
       ),
       child: Text(
         source.label,
         style: Theme.of(context).textTheme.bodySmall?.copyWith(
-              color: AppColors.textPrimary,
+              color: colors.onSecondaryContainer,
               fontWeight: FontWeight.w700,
             ),
       ),
@@ -324,9 +335,10 @@ class _GuideMetaRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     return Row(
       children: [
-        Icon(icon, size: 16, color: AppColors.primary),
+        Icon(icon, size: 16, color: colors.primary),
         const SizedBox(width: 6),
         Expanded(
           child: Text(
@@ -346,18 +358,19 @@ class _SourcePolicyChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     return Tooltip(
       message: '仅展示自有摘要和来源外链',
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
         decoration: BoxDecoration(
-          color: AppColors.memoryMapTint,
+          color: colors.surfaceContainerHighest,
           borderRadius: BorderRadius.circular(8),
         ),
         child: Text(
           '摘要 + 外链',
           style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                color: AppColors.primary,
+                color: colors.onSurfaceVariant,
                 fontWeight: FontWeight.w700,
               ),
         ),
@@ -371,14 +384,15 @@ class _CuratedDisabled extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(18),
         child: Row(
           children: [
-            const Icon(
+            Icon(
               Icons.visibility_off_outlined,
-              color: AppColors.textTertiary,
+              color: colors.onSurfaceVariant,
             ),
             const SizedBox(width: 12),
             Expanded(

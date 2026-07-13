@@ -3,7 +3,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../../../app/routes/route_names.dart';
-import '../../../../app/theme/app_colors.dart';
 import '../../../../core/providers/repository_providers.dart';
 import '../../../../data/repositories/auth_repository.dart';
 
@@ -61,7 +60,6 @@ class _RegisterPageState extends ConsumerState<RegisterPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: AppColors.background,
       appBar: AppBar(
         title: const Text('注册'),
         leading: IconButton(

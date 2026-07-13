@@ -165,7 +165,7 @@ class _ReadinessHero extends StatelessWidget {
             Text(
               '离线包：${settings.offlinePackName} · ${settings.offlinePackPath ?? '未记录路径'}',
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: AppColors.textSecondary,
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
                   ),
             ),
           ],
@@ -182,17 +182,18 @@ class _StatusPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
       decoration: BoxDecoration(
-        color: AppColors.surface,
+        color: colors.surface,
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: AppColors.divider, width: 0.5),
+        border: Border.all(color: colors.outline, width: 0.5),
       ),
       child: Text(
         text,
         style: Theme.of(context).textTheme.bodySmall?.copyWith(
-              color: AppColors.primary,
+              color: colors.primary,
               fontWeight: FontWeight.w700,
             ),
       ),
@@ -297,11 +298,12 @@ class _LayerReadinessCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     return ListTile(
       contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       leading: CircleAvatar(
-        backgroundColor: AppColors.memoryMapTint,
-        foregroundColor: AppColors.primary,
+        backgroundColor: colors.surfaceContainerHighest,
+        foregroundColor: colors.primary,
         child: Icon(icon, size: 20),
       ),
       title: Text(title),
@@ -313,11 +315,11 @@ class _LayerReadinessCard extends StatelessWidget {
           Text(
             value,
             style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: AppColors.primary,
+                  color: colors.primary,
                   fontWeight: FontWeight.w700,
                 ),
           ),
-          const Icon(Icons.chevron_right, color: AppColors.textTertiary),
+          Icon(Icons.chevron_right, color: colors.onSurfaceVariant),
         ],
       ),
       onTap: onTap,

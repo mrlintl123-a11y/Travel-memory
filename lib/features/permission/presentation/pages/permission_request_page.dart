@@ -17,8 +17,7 @@ class PermissionRequestPage extends ConsumerStatefulWidget {
       _PermissionRequestPageState();
 }
 
-class _PermissionRequestPageState
-    extends ConsumerState<PermissionRequestPage> {
+class _PermissionRequestPageState extends ConsumerState<PermissionRequestPage> {
   bool _requestingLocation = false;
   bool _requestingPhotos = false;
   bool _locationGranted = false;
@@ -63,10 +62,8 @@ class _PermissionRequestPageState
   Widget build(BuildContext context) {
     final allGranted = _locationGranted && _photosGranted;
     return Scaffold(
-      backgroundColor: AppColors.background,
       appBar: AppBar(
         elevation: 0,
-        backgroundColor: AppColors.background,
         actions: [
           TextButton(onPressed: _enter, child: const Text('稍后设置')),
         ],

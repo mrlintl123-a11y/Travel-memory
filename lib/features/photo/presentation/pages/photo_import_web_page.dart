@@ -68,7 +68,6 @@ class PhotoImportPage extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     return Scaffold(
-      backgroundColor: AppColors.background,
       appBar: AppBar(title: const Text('导入照片')),
       body: EmptyView(
         icon: Icons.photo_library_outlined,

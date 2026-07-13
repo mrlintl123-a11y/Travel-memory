@@ -5,8 +5,9 @@ import 'package:go_router/go_router.dart';
 import '../../../../app/routes/route_names.dart';
 import '../../../../app/theme/app_colors.dart';
 import '../../../../core/providers/repository_providers.dart';
-import '../../../../core/utils/date_utils.dart';
+import '../../../../core/services/footprint_catalog_service.dart';
 import '../../../../data/models/footprint.dart';
+import '../../../../data/models/flexible_time.dart';
 import '../../../../shared/widgets/empty_view.dart';
 import '../providers/map_providers.dart';
 
@@ -17,9 +18,14 @@ class CheckinPlacesPage extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final footprints = ref.watch(footprintRepositoryProvider).getAll()
       ..sort(
-        (a, b) => (b.visitedAt ?? b.createdAt ?? DateTime.now()).compareTo(
-          a.visitedAt ?? a.createdAt ?? DateTime.now(),
-        ),
+        (a, b) {
+          final comparison = FlexibleTime.compare(
+            a.visitTime,
+            b.visitTime,
+            descending: true,
+          );
+          return comparison != 0 ? comparison : a.id.compareTo(b.id);
+        },
       );
 
     final cities = _cityCounts(footprints);
@@ -128,12 +134,13 @@ class _CheckinSummary extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: AppColors.surface,
+        color: colors.surface,
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: AppColors.divider, width: 0.5),
+        border: Border.all(color: colors.outline, width: 0.5),
       ),
       child: Row(
         children: [
@@ -155,13 +162,14 @@ class _Metric extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     return Expanded(
       child: Column(
         children: [
           Text(
             '$value',
             style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                  color: AppColors.primary,
+                  color: colors.primary,
                   fontWeight: FontWeight.w700,
                 ),
           ),
@@ -181,11 +189,16 @@ class _CityChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     return Chip(
-      avatar: const Icon(Icons.location_city_outlined, size: 16),
+      avatar: Icon(
+        Icons.location_city_outlined,
+        size: 16,
+        color: colors.primary,
+      ),
       label: Text('$name $count'),
-      backgroundColor: AppColors.memoryMapTint,
-      side: BorderSide.none,
+      backgroundColor: colors.surfaceContainerHighest,
+      side: BorderSide(color: colors.outline),
     );
   }
 }
@@ -197,6 +210,10 @@ class _CheckinTile extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final colors = Theme.of(context).colorScheme;
+    final accent = _colorOf(item.type, colors);
+    final displayTitle =
+        const FootprintCatalogService().buildItem(item).displayTitle;
     return InkWell(
       borderRadius: BorderRadius.circular(8),
       onTap: () {
@@ -206,15 +223,15 @@ class _CheckinTile extends ConsumerWidget {
       child: Container(
         padding: const EdgeInsets.all(12),
         decoration: BoxDecoration(
-          color: AppColors.surface,
+          color: colors.surface,
           borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: AppColors.divider, width: 0.5),
+          border: Border.all(color: colors.outline, width: 0.5),
         ),
         child: Row(
           children: [
             CircleAvatar(
-              backgroundColor: _colorOf(item.type).withValues(alpha: 0.14),
-              foregroundColor: _colorOf(item.type),
+              backgroundColor: accent.withValues(alpha: 0.18),
+              foregroundColor: accent,
               child: Icon(_iconOf(item.type), size: 20),
             ),
             const SizedBox(width: 12),
@@ -223,7 +240,7 @@ class _CheckinTile extends ConsumerWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    item.name,
+                    displayTitle,
                     style: Theme.of(context).textTheme.titleSmall,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
@@ -239,7 +256,7 @@ class _CheckinTile extends ConsumerWidget {
               ),
             ),
             const SizedBox(width: 10),
-            const Icon(Icons.public, color: AppColors.primary),
+            Icon(Icons.public, color: colors.primary),
           ],
         ),
       ),
@@ -249,19 +266,19 @@ class _CheckinTile extends ConsumerWidget {
   String _subtitle(Footprint item) {
     final parts = [
       if (item.city != null) item.city,
-      if (item.visitedAt != null) AppDateUtils.formatDate(item.visitedAt!),
+      item.visitTime.label,
       if (item.photoIds.isNotEmpty) '${item.photoIds.length} 张照片',
     ];
     return parts.isEmpty ? '已记录在地图上' : parts.join(' · ');
   }
 
-  Color _colorOf(FootprintType type) {
+  Color _colorOf(FootprintType type, ColorScheme colors) {
     return switch (type) {
-      FootprintType.attraction => AppColors.primary,
-      FootprintType.restaurant => AppColors.secondary,
+      FootprintType.attraction => colors.primary,
+      FootprintType.restaurant => colors.secondary,
       FootprintType.hotel => AppColors.info,
       FootprintType.transport => AppColors.memoryRoute,
-      FootprintType.other => AppColors.accent,
+      FootprintType.other => colors.tertiary,
     };
   }
 

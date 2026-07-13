@@ -6,6 +6,12 @@ import 'package:image/image.dart' as img;
 
 import '../../data/models/photo.dart';
 
+typedef LocalImageInspectionProgress = void Function(
+  int current,
+  int total,
+  String fileName,
+);
+
 enum PhotoMetadataStatus {
   ready,
   missingGps,
@@ -98,7 +104,9 @@ class LocalImageImportService {
     'tiff',
   };
 
-  Future<List<LocalImageImportCandidate>> pickImageFiles() async {
+  Future<List<LocalImageImportCandidate>> pickImageFiles({
+    LocalImageInspectionProgress? onProgress,
+  }) async {
     final files = await openFiles(
       acceptedTypeGroups: const [imageTypeGroup],
       confirmButtonText: '选择',
@@ -106,19 +114,21 @@ class LocalImageImportService {
     return inspectPaths(
       files.map((file) => file.path),
       source: PhotoSource.localFile,
+      onProgress: onProgress,
     );
   }
 
-  Future<List<LocalImageImportCandidate>> pickImageFolder() async {
+  Future<List<LocalImageImportCandidate>> pickImageFolder({
+    LocalImageInspectionProgress? onProgress,
+  }) async {
     final folderPath = await getDirectoryPath(confirmButtonText: '选择文件夹');
     if (folderPath == null || folderPath.trim().isEmpty) return const [];
 
     final paths = <String>[];
     try {
-      await for (final entity in Directory(folderPath).list(
-        recursive: true,
-        followLinks: false,
-      )) {
+      await for (final entity in Directory(
+        folderPath,
+      ).list(recursive: true, followLinks: false)) {
         if (entity is File && _isFolderImagePath(entity.path)) {
           paths.add(entity.path);
         }
@@ -136,18 +146,25 @@ class LocalImageImportService {
     }
 
     paths.sort();
-    return inspectPaths(paths, source: PhotoSource.localFolder);
+    return inspectPaths(
+      paths,
+      source: PhotoSource.localFolder,
+      onProgress: onProgress,
+    );
   }
 
   Future<List<LocalImageImportCandidate>> inspectPaths(
     Iterable<String> paths, {
     required PhotoSource source,
+    LocalImageInspectionProgress? onProgress,
   }) async {
     final uniquePaths = <String>{};
     final candidates = <LocalImageImportCandidate>[];
-    for (final rawPath in paths) {
+    final pathList = paths.toList();
+    for (final rawPath in pathList) {
       final path = rawPath.trim();
       if (path.isEmpty || !uniquePaths.add(path)) continue;
+      onProgress?.call(candidates.length + 1, pathList.length, _fileName(path));
       candidates.add(await inspectPath(path, source: source));
     }
     return candidates;
@@ -509,8 +526,10 @@ class LocalImageImportService {
   }
 
   String? _tagString(img.ExifData exif, int tag) {
-    final text =
-        _findTag(exif, tag)?.toString().replaceAll('\u0000', '').trim();
+    final text = _findTag(
+      exif,
+      tag,
+    )?.toString().replaceAll('\u0000', '').trim();
     if (text == null || text.isEmpty) return null;
     return text;
   }

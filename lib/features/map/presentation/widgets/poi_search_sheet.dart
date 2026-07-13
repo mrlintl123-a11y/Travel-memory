@@ -1,132 +1,298 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../../../app/theme/app_colors.dart';
+import '../../../../core/services/place_search_service.dart';
 
-/// POI 搜索弹窗
-/// 入口：地图顶部搜索按钮
-/// 行为：输入关键词 → 联想结果列表 → 点击后地图飞过去
-class PoiSearchSheet extends ConsumerStatefulWidget {
-  const PoiSearchSheet({super.key});
+/// User-triggered POI search. Results come from the replaceable shared place
+/// search service; typing alone never performs network requests or selects a
+/// candidate.
+class PoiSearchSheet extends StatefulWidget {
+  const PoiSearchSheet({
+    super.key,
+    this.service = const DefaultPlaceSearchService(),
+    this.proximityHint,
+    this.initialScope = PlaceSearchScope.global,
+  });
+
+  final PlaceSearchService service;
+  final PlaceSearchProximity? proximityHint;
+  final PlaceSearchScope initialScope;
 
   @override
-  ConsumerState<PoiSearchSheet> createState() => _PoiSearchSheetState();
+  State<PoiSearchSheet> createState() => _PoiSearchSheetState();
 }
 
-class _PoiSearchSheetState extends ConsumerState<PoiSearchSheet> {
+class _PoiSearchSheetState extends State<PoiSearchSheet> {
   final _ctrl = TextEditingController();
-  List<PoiSearchResult> _results = [];
+  final _otherCountryCtrl = TextEditingController();
+  final _cityCtrl = TextEditingController();
+  List<PoiSearchResult> _results = const [];
+  late PlaceSearchScope _scope = widget.initialScope;
+  bool _searching = false;
+  bool _searched = false;
+  String? _error;
 
   @override
   void dispose() {
     _ctrl.dispose();
+    _otherCountryCtrl.dispose();
+    _cityCtrl.dispose();
     super.dispose();
   }
 
-  void _onChanged(String q) {
-    setState(() => _results = _mockSearch(q));
+  PlaceSearchOptions get _options => PlaceSearchOptions(
+        scope: _scope,
+        proximity: widget.proximityHint?.isValid ?? false
+            ? widget.proximityHint
+            : null,
+        otherCountryOrRegion: _otherCountryCtrl.text,
+        cityHint: _cityCtrl.text,
+      );
+
+  Future<void> _search() async {
+    final query = _ctrl.text.trim();
+    if (query.isEmpty || _searching) return;
+    setState(() {
+      _searching = true;
+      _searched = true;
+      _error = null;
+    });
+    try {
+      if (_scope == PlaceSearchScope.other &&
+          _otherCountryCtrl.text.trim().isEmpty) {
+        setState(() {
+          _searching = false;
+          _error = '请先输入要搜索的国家或地区';
+        });
+        return;
+      }
+      final places = await widget.service.search(query, options: _options);
+      if (!mounted) return;
+      setState(() {
+        _results = [for (final place in places) PoiSearchResult(place)];
+      });
+    } on PlaceSearchServiceException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _results = const [];
+        _error = error.message;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _results = const [];
+        _error = '地点搜索暂时不可用，请检查网络或改用手动选点';
+      });
+    } finally {
+      if (mounted) setState(() => _searching = false);
+    }
   }
 
-  void _onLocate(PoiSearchResult item) {
+  void _finish(PoiSearchResult item, PoiSearchAction action) {
     Navigator.of(context).pop(
-      PoiSearchSelection(
-        result: item,
-        action: PoiSearchAction.locate,
-      ),
-    );
-  }
-
-  void _onCreate(PoiSearchResult item) {
-    Navigator.of(context).pop(
-      PoiSearchSelection(
-        result: item,
-        action: PoiSearchAction.create,
-      ),
+      PoiSearchSelection(result: item, action: action),
     );
   }
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final modeLabel = switch (widget.service) {
+      DefaultPlaceSearchService(:final modeLabel) => modeLabel,
+      PlatformPlaceSearchService() => '系统在线地点搜索',
+      LocalPlaceSearchService() => '离线有限目录；不能覆盖所有真实地点',
+      _ => '已配置可替换地点搜索服务',
+    };
     return DraggableScrollableSheet(
-      initialChildSize: 0.6,
-      minChildSize: 0.3,
-      maxChildSize: 0.9,
+      initialChildSize: 0.78,
+      minChildSize: 0.38,
+      maxChildSize: 0.92,
       expand: false,
       builder: (_, controller) {
         return SafeArea(
           top: false,
-          child: Container(
-            decoration: const BoxDecoration(
-              color: AppColors.surface,
-              borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-            ),
+          child: Material(
+            color: colors.surface,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+            clipBehavior: Clip.antiAlias,
             child: Column(
               children: [
-                // 顶部把手
                 Container(
                   width: 36,
                   height: 4,
                   margin: const EdgeInsets.only(top: 8, bottom: 12),
                   decoration: BoxDecoration(
-                    color: AppColors.divider,
+                    color: colors.outline,
                     borderRadius: BorderRadius.circular(2),
                   ),
                 ),
-
-                // 搜索框
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: DropdownButtonFormField<PlaceSearchScope>(
+                    key: const ValueKey('poi-search-scope'),
+                    initialValue: _scope,
+                    decoration: const InputDecoration(
+                      labelText: '搜索范围',
+                      prefixIcon: Icon(Icons.public),
+                    ),
+                    items: [
+                      for (final scope in PlaceSearchScope.values)
+                        DropdownMenuItem(
+                          value: scope,
+                          child: Text(scope.label),
+                        ),
+                    ],
+                    onChanged: _searching
+                        ? null
+                        : (scope) {
+                            if (scope == null) return;
+                            setState(() {
+                              _scope = scope;
+                              _results = const [];
+                              _searched = false;
+                              _error = null;
+                            });
+                          },
+                  ),
+                ),
+                if (_scope == PlaceSearchScope.other)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+                    child: TextField(
+                      key: const ValueKey('poi-search-other-country'),
+                      controller: _otherCountryCtrl,
+                      enabled: !_searching,
+                      decoration: const InputDecoration(
+                        labelText: '国家或地区',
+                        hintText: '例如 英国、法国、新加坡',
+                        prefixIcon: Icon(Icons.flag_outlined),
+                      ),
+                    ),
+                  ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
                   child: TextField(
+                    key: const ValueKey('poi-search-city'),
+                    controller: _cityCtrl,
+                    enabled: !_searching,
+                    decoration: const InputDecoration(
+                      labelText: '城市（可选）',
+                      hintText: '例如 Sydney、Kensington、东京',
+                      prefixIcon: Icon(Icons.location_city_outlined),
+                    ),
+                  ),
+                ),
+                if (widget.proximityHint?.isValid ?? false)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(18, 8, 18, 0),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.near_me_outlined,
+                          size: 16,
+                          color: colors.onSurfaceVariant,
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            '已按当前 GPS / 地图位置优先排列附近候选，不使用 IP',
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+                  child: TextField(
+                    key: const ValueKey('poi-search-query'),
                     controller: _ctrl,
                     autofocus: true,
-                    onChanged: _onChanged,
+                    textInputAction: TextInputAction.search,
+                    onChanged: (_) => setState(() {}),
+                    onSubmitted: (_) => _search(),
                     decoration: InputDecoration(
                       hintText: '搜索城市、景点、地标…',
-                      prefixIcon: const Icon(Icons.search),
-                      suffixIcon: _ctrl.text.isEmpty
-                          ? null
+                      prefixIcon: const Icon(Icons.travel_explore),
+                      suffixIcon: _searching
+                          ? const Padding(
+                              padding: EdgeInsets.all(12),
+                              child: SizedBox.square(
+                                dimension: 20,
+                                child:
+                                    CircularProgressIndicator(strokeWidth: 2),
+                              ),
+                            )
                           : IconButton(
-                              icon: const Icon(Icons.close),
-                              onPressed: () {
-                                _ctrl.clear();
-                                _onChanged('');
-                              },
+                              tooltip: '开始搜索',
+                              onPressed:
+                                  _ctrl.text.trim().isEmpty ? null : _search,
+                              icon: const Icon(Icons.search),
                             ),
                     ),
                   ),
                 ),
-
-                const SizedBox(height: 12),
-
-                // 结果列表
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(18, 8, 18, 4),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.info_outline,
+                        size: 16,
+                        color: colors.onSurfaceVariant,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          modeLabel,
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const Divider(height: 12),
                 Expanded(
                   child: _results.isEmpty
-                      ? _EmptyState(query: _ctrl.text)
+                      ? _EmptyState(
+                          searched: _searched,
+                          error: _error,
+                        )
                       : ListView.separated(
                           controller: controller,
                           itemCount: _results.length,
                           separatorBuilder: (_, __) => const Divider(height: 1),
                           itemBuilder: (_, i) {
                             final item = _results[i];
+                            final place = item.place;
+                            final details = <String>[
+                              if (place.areaLabel.isNotEmpty) place.areaLabel,
+                              if (place.address?.trim().isNotEmpty ?? false)
+                                place.address!.trim(),
+                              '${place.lat.toStringAsFixed(6)}, '
+                                  '${place.lng.toStringAsFixed(6)} · WGS84',
+                              '来源：${place.providerLabel}',
+                              if (place.attributionLabel case final value?)
+                                value,
+                            ];
                             return ListTile(
-                              leading: const Icon(
+                              leading: Icon(
                                 Icons.location_on_outlined,
-                                color: AppColors.primary,
+                                color: colors.primary,
                               ),
-                              title: Text(item.name),
-                              subtitle: Text(
-                                item.address,
-                                style: Theme.of(context).textTheme.bodySmall,
-                              ),
+                              title: Text(place.name),
+                              subtitle: Text(details.join('\n')),
+                              isThreeLine: true,
                               trailing: IconButton(
                                 icon: const Icon(
                                   Icons.add_location_alt_outlined,
                                 ),
-                                color: AppColors.primary,
-                                tooltip: '创建足迹',
-                                onPressed: () => _onCreate(item),
+                                color: colors.primary,
+                                tooltip: '确认候选并创建足迹',
+                                onPressed: () =>
+                                    _finish(item, PoiSearchAction.create),
                               ),
-                              onTap: () => _onLocate(item),
+                              onTap: () =>
+                                  _finish(item, PoiSearchAction.locate),
                             );
                           },
                         ),
@@ -141,12 +307,18 @@ class _PoiSearchSheetState extends ConsumerState<PoiSearchSheet> {
 }
 
 class _EmptyState extends StatelessWidget {
-  const _EmptyState({required this.query});
-  final String query;
+  const _EmptyState({required this.searched, this.error});
+
+  final bool searched;
+  final String? error;
 
   @override
   Widget build(BuildContext context) {
-    final hasQuery = query.trim().isNotEmpty;
+    final colors = Theme.of(context).colorScheme;
+    final message = error ??
+        (searched
+            ? '没有找到候选地点。可换关键词或范围，返回地图手动选点；在照片编辑页也可手动输入 WGS84 经纬度。'
+            : '默认搜索全球。可选国家 / 地区后再输入城市、景点或地标。');
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(32),
@@ -154,23 +326,22 @@ class _EmptyState extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(
-              hasQuery ? Icons.search_off : Icons.travel_explore,
+              error == null ? Icons.travel_explore : Icons.cloud_off_outlined,
               size: 48,
-              color: AppColors.textTertiary,
+              color: colors.onSurfaceVariant,
             ),
             const SizedBox(height: 12),
             Text(
-              hasQuery ? '没有找到相关地点' : '试试搜索「杭州」「西湖」「故宫」',
+              message,
+              textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.bodyMedium,
             ),
-            if (!hasQuery) ...[
-              const SizedBox(height: 8),
-              Text(
-                '当前为本地示例数据，v0.4 将接入高德 POI 搜索',
-                textAlign: TextAlign.center,
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-            ],
+            const SizedBox(height: 8),
+            Text(
+              '不会自动采用第一个结果；只有你选择候选后才会使用坐标。',
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
           ],
         ),
       ),
@@ -178,106 +349,22 @@ class _EmptyState extends StatelessWidget {
   }
 }
 
-enum PoiSearchAction {
-  locate,
-  create,
-}
+enum PoiSearchAction { locate, create }
 
 class PoiSearchSelection {
-  const PoiSearchSelection({
-    required this.result,
-    required this.action,
-  });
+  const PoiSearchSelection({required this.result, required this.action});
 
   final PoiSearchResult result;
   final PoiSearchAction action;
 }
 
-/// 搜索结果项
 class PoiSearchResult {
-  const PoiSearchResult({
-    required this.name,
-    required this.address,
-    required this.lat,
-    required this.lng,
-  });
-  final String name;
-  final String address;
-  final double lat;
-  final double lng;
-}
+  const PoiSearchResult(this.place);
 
-/// Mock 搜索数据
-/// TODO: v0.4 替换为高德 POI 搜索 API
-List<PoiSearchResult> _mockSearch(String q) {
-  if (q.trim().isEmpty) return [];
-  final all = <PoiSearchResult>[
-    const PoiSearchResult(
-      name: '西湖',
-      address: '浙江省杭州市西湖区龙井路1号',
-      lat: 30.242842,
-      lng: 120.151506,
-    ),
-    const PoiSearchResult(
-      name: '灵隐寺',
-      address: '浙江省杭州市西湖区灵隐路法云弄1号',
-      lat: 30.240867,
-      lng: 120.099758,
-    ),
-    const PoiSearchResult(
-      name: '故宫博物院',
-      address: '北京市东城区景山前街4号',
-      lat: 39.916345,
-      lng: 116.397155,
-    ),
-    const PoiSearchResult(
-      name: '外滩',
-      address: '上海市黄浦区中山东一路',
-      lat: 31.240357,
-      lng: 121.490592,
-    ),
-    const PoiSearchResult(
-      name: '东方明珠',
-      address: '上海市浦东新区世纪大道1号',
-      lat: 31.239673,
-      lng: 121.499763,
-    ),
-    const PoiSearchResult(
-      name: '成都大熊猫繁育研究基地',
-      address: '四川省成都市成华区熊猫大道1375号',
-      lat: 30.735358,
-      lng: 104.143875,
-    ),
-    const PoiSearchResult(
-      name: '宽窄巷子',
-      address: '四川省成都市青羊区金河路口',
-      lat: 30.674263,
-      lng: 104.061377,
-    ),
-    const PoiSearchResult(
-      name: '大理古城',
-      address: '云南省大理白族自治州大理市',
-      lat: 25.694767,
-      lng: 100.165867,
-    ),
-    const PoiSearchResult(
-      name: '丽江古城',
-      address: '云南省丽江市古城区光义街',
-      lat: 26.872108,
-      lng: 100.233025,
-    ),
-    const PoiSearchResult(
-      name: '鼓浪屿',
-      address: '福建省厦门市思明区鼓浪屿',
-      lat: 24.448433,
-      lng: 118.067017,
-    ),
-  ];
+  final PlaceSearchResult place;
 
-  final lower = q.toLowerCase();
-  return all
-      .where(
-        (p) => p.name.contains(q) || p.address.toLowerCase().contains(lower),
-      )
-      .toList();
+  String get name => place.name;
+  String get address => place.address ?? place.areaLabel;
+  double get lat => place.lat;
+  double get lng => place.lng;
 }

@@ -162,7 +162,6 @@ class _PosterPreviewPageState extends ConsumerState<PosterPreviewPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: AppColors.background,
       appBar: AppBar(
         title: const Text('生成海报'),
         actions: [
