@@ -4,7 +4,10 @@ import 'package:go_router/go_router.dart';
 
 import '../../../../core/providers/repository_providers.dart';
 import '../../../../core/services/location_service.dart';
+import '../../../../core/services/place_search_service.dart';
 import '../../../../data/models/footprint.dart';
+import '../../../../data/models/location_metadata.dart';
+import '../../../../data/models/photo.dart';
 
 /// 创建足迹
 class FootprintCreatePage extends ConsumerStatefulWidget {
@@ -14,6 +17,7 @@ class FootprintCreatePage extends ConsumerStatefulWidget {
     this.initialLat,
     this.initialLng,
     this.initialName,
+    this.initialPlace,
   });
 
   final String? footprintId;
@@ -22,6 +26,7 @@ class FootprintCreatePage extends ConsumerStatefulWidget {
   final double? initialLat;
   final double? initialLng;
   final String? initialName;
+  final PlaceSearchResult? initialPlace;
 
   @override
   ConsumerState<FootprintCreatePage> createState() =>
@@ -37,6 +42,9 @@ class _FootprintCreatePageState extends ConsumerState<FootprintCreatePage> {
   double? _lng;
   String? _city;
   String? _address;
+  PlaceSearchResult? _selectedPlace;
+  PhotoLocationSource? _locationSource;
+  bool _clearStructuredLocation = false;
   bool _locating = false;
 
   @override
@@ -51,6 +59,18 @@ class _FootprintCreatePageState extends ConsumerState<FootprintCreatePage> {
     _lng = existing?.lng ?? widget.initialLng;
     _city = existing?.city;
     _address = existing?.address;
+    _selectedPlace = existing == null ? widget.initialPlace : null;
+    _locationSource = existing?.locationSource ??
+        (widget.initialPlace != null
+            ? PhotoLocationSource.geocoded
+            : widget.initialLat != null && widget.initialLng != null
+                ? PhotoLocationSource.mapPoint
+                : null);
+    final initialPlace = widget.initialPlace;
+    if (existing == null && initialPlace != null) {
+      _city = initialPlace.city;
+      _address = initialPlace.address;
+    }
     _type = existing?.type ?? FootprintType.attraction;
     if (existing != null) {
       _nameCtrl.text = existing.name;
@@ -76,6 +96,11 @@ class _FootprintCreatePageState extends ConsumerState<FootprintCreatePage> {
         setState(() {
           _lat = pos.latitude;
           _lng = pos.longitude;
+          _selectedPlace = null;
+          _city = null;
+          _address = null;
+          _locationSource = PhotoLocationSource.mapPoint;
+          _clearStructuredLocation = true;
         });
       }
     } finally {
@@ -99,21 +124,62 @@ class _FootprintCreatePageState extends ConsumerState<FootprintCreatePage> {
     final repo = ref.read(footprintRepositoryProvider);
     final note = _noteCtrl.text.trim();
     final base = _existingFootprint;
+    final place = _selectedPlace;
     final footprint = Footprint(
       id: base?.id ?? '',
       name: _nameCtrl.text.trim(),
       lat: _lat!,
       lng: _lng!,
       address: _address,
-      city: _city,
-      country: base?.country,
+      placeName:
+          place?.name ?? (_clearStructuredLocation ? null : base?.placeName),
+      city: place?.city ?? _city,
+      region: place?.administrativeArea ??
+          place?.region ??
+          (_clearStructuredLocation ? null : base?.region),
+      country:
+          place?.country ?? (_clearStructuredLocation ? null : base?.country),
+      countryCode: place?.countryCode ??
+          (_clearStructuredLocation ? null : base?.countryCode),
+      administrativeArea: place?.administrativeArea ??
+          (_clearStructuredLocation ? null : base?.administrativeArea),
+      subAdministrativeArea: place?.subAdministrativeArea ??
+          (_clearStructuredLocation ? null : base?.subAdministrativeArea),
+      district:
+          place?.district ?? (_clearStructuredLocation ? null : base?.district),
+      nearbyCityName: place != null || _clearStructuredLocation
+          ? null
+          : base?.nearbyCityName,
+      nearbyCityDistanceKm: place != null || _clearStructuredLocation
+          ? null
+          : base?.nearbyCityDistanceKm,
+      locationSource: _locationSource,
+      geocodingStatus: place != null
+          ? GeocodingStatus.success
+          : _clearStructuredLocation
+              ? GeocodingStatus.notRequested
+              : base?.geocodingStatus ?? GeocodingStatus.notRequested,
+      geocodedAt: place != null
+          ? DateTime.now()
+          : _clearStructuredLocation
+              ? null
+              : base?.geocodedAt,
+      geocodingProvider: place?.provider ??
+          (_clearStructuredLocation ? null : base?.geocodingProvider),
+      coordinateSystem: place?.coordinateSystem ??
+          base?.coordinateSystem ??
+          CoordinateReferenceSystem.wgs84,
       type: _type,
       note: note.isEmpty ? null : note,
       photoIds: base?.photoIds ?? const [],
       rating: base?.rating,
-      visitedAt: base?.visitedAt ?? DateTime.now(),
+      visitedAt: base?.visitedAt,
       tripId: base?.tripId,
       createdAt: base?.createdAt,
+      timePrecision: base?.timePrecision,
+      visitedYear: base?.visitedYear,
+      visitedMonth: base?.visitedMonth,
+      visitedDay: base?.visitedDay,
     );
     if (base == null) {
       await repo.create(footprint);

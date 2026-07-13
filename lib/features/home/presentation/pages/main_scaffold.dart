@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../../../app/routes/route_names.dart';
-import '../../../../app/theme/app_colors.dart';
 
 /// 底部导航主壳
 class MainScaffold extends StatelessWidget {
@@ -63,8 +62,8 @@ class MainScaffold extends StatelessWidget {
         destinations: [
           for (final tab in _tabs)
             NavigationDestination(
-              icon: Icon(tab.icon, color: AppColors.textTertiary),
-              selectedIcon: Icon(tab.activeIcon, color: AppColors.primary),
+              icon: Icon(tab.icon),
+              selectedIcon: Icon(tab.activeIcon),
               label: tab.label,
             ),
         ],

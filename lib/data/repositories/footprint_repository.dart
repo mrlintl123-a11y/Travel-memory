@@ -2,6 +2,7 @@ import 'package:uuid/uuid.dart';
 
 import '../../core/services/database_service.dart';
 import '../models/footprint.dart';
+import '../models/flexible_time.dart';
 import '../models/trip.dart';
 
 /// 足迹仓库
@@ -34,9 +35,10 @@ class FootprintRepository {
         .where((f) => f.tripId == tripId || linkedIds.contains(f.id))
         .toList();
     list.sort(
-      (a, b) => (a.visitedAt ?? a.createdAt ?? DateTime(1970)).compareTo(
-        b.visitedAt ?? b.createdAt ?? DateTime(1970),
-      ),
+      (a, b) {
+        final comparison = FlexibleTime.compare(a.visitTime, b.visitTime);
+        return comparison != 0 ? comparison : a.id.compareTo(b.id);
+      },
     );
     return list;
   }
@@ -49,8 +51,21 @@ class FootprintRepository {
       lat: fp.lat,
       lng: fp.lng,
       address: fp.address,
+      placeName: fp.placeName,
       city: fp.city,
+      region: fp.region,
       country: fp.country,
+      countryCode: fp.countryCode,
+      administrativeArea: fp.administrativeArea,
+      subAdministrativeArea: fp.subAdministrativeArea,
+      district: fp.district,
+      nearbyCityName: fp.nearbyCityName,
+      nearbyCityDistanceKm: fp.nearbyCityDistanceKm,
+      locationSource: fp.locationSource,
+      geocodingStatus: fp.geocodingStatus,
+      geocodedAt: fp.geocodedAt,
+      geocodingProvider: fp.geocodingProvider,
+      coordinateSystem: fp.coordinateSystem,
       type: fp.type,
       note: fp.note,
       photoIds: fp.photoIds,
@@ -58,6 +73,10 @@ class FootprintRepository {
       visitedAt: fp.visitedAt,
       tripId: fp.tripId,
       createdAt: DateTime.now(),
+      timePrecision: fp.timePrecision,
+      visitedYear: fp.visitedYear,
+      visitedMonth: fp.visitedMonth,
+      visitedDay: fp.visitedDay,
     );
     await _db.footprints.put(id, newFp.toJson());
     return newFp;

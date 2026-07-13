@@ -12,6 +12,8 @@ import '../../../../app/theme/app_colors.dart';
 import '../../../../core/constants/app_constants.dart';
 import '../../../../core/providers/repository_providers.dart';
 import '../../../../core/services/location_service.dart';
+import '../../../../core/services/footprint_route_service.dart';
+import '../../../../core/services/footprint_catalog_service.dart';
 import '../../../../data/models/admin_settings.dart';
 import '../../../../data/models/footprint.dart';
 import '../../../../shared/widgets/empty_view.dart';
@@ -97,6 +99,7 @@ class _MapScaffoldState extends State<_MapScaffold> {
           'lat': result.lat,
           'lng': result.lng,
           'name': result.name,
+          'place': result.place,
         },
       );
       return;
@@ -254,15 +257,8 @@ class _OnlineFootprintMapState extends State<_OnlineFootprintMap> {
     return widget.notice;
   }
 
-  List<Footprint> get _validFootprints => widget.footprints
-      .where(
-        (item) =>
-            item.lat >= -90 &&
-            item.lat <= 90 &&
-            item.lng >= -180 &&
-            item.lng <= 180,
-      )
-      .toList();
+  List<Footprint> get _validFootprints =>
+      mapMarkerFootprints(widget.footprints);
 
   @override
   void didUpdateWidget(covariant _OnlineFootprintMap oldWidget) {
@@ -291,13 +287,7 @@ class _OnlineFootprintMapState extends State<_OnlineFootprintMap> {
   }
 
   List<Footprint> _routeFootprints() {
-    final items = [..._validFootprints];
-    items.sort(
-      (a, b) => (a.visitedAt ?? a.createdAt ?? DateTime(1970)).compareTo(
-        b.visitedAt ?? b.createdAt ?? DateTime(1970),
-      ),
-    );
-    return items;
+    return mapRouteFootprints(widget.footprints);
   }
 
   void focusPoi(PoiSearchResult poi) {
@@ -633,6 +623,7 @@ class _OnlineFootprintMapState extends State<_OnlineFootprintMap> {
                   'lat': _selectedPoi!.lat,
                   'lng': _selectedPoi!.lng,
                   'name': _selectedPoi!.name,
+                  'place': _selectedPoi!.place,
                 },
               ),
               onClose: () => setState(() => _selectedPoi = null),
@@ -648,9 +639,10 @@ class _PoiSearchMarker extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     return Container(
       decoration: BoxDecoration(
-        color: AppColors.surface,
+        color: colors.surface,
         shape: BoxShape.circle,
         border: Border.all(color: AppColors.accent, width: 3),
         boxShadow: [
@@ -683,8 +675,9 @@ class _PoiSearchCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     return Material(
-      color: AppColors.surface,
+      color: colors.surface,
       borderRadius: BorderRadius.circular(8),
       elevation: 2,
       child: Padding(
@@ -748,8 +741,9 @@ class _MapNavigationControls extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     return Material(
-      color: AppColors.surface,
+      color: colors.surface,
       borderRadius: BorderRadius.circular(8),
       elevation: 1,
       child: Column(
@@ -819,8 +813,9 @@ class _OnlineMapEmptyPrompt extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     return Material(
-      color: AppColors.surface,
+      color: colors.surface,
       borderRadius: BorderRadius.circular(8),
       elevation: 1,
       child: Padding(
@@ -868,8 +863,9 @@ class _TileErrorBanner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     return Material(
-      color: AppColors.surface,
+      color: colors.surface,
       borderRadius: BorderRadius.circular(8),
       elevation: 2,
       child: Padding(
@@ -904,13 +900,14 @@ class _FootprintPreviewMap extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (footprints.isEmpty) {
+    final validFootprints = mapMarkerFootprints(footprints);
+    if (validFootprints.isEmpty) {
       return Stack(
         children: [
-          const Positioned.fill(
+          Positioned.fill(
             child: ColoredBox(
-              color: AppColors.background,
-              child: CustomPaint(
+              color: Theme.of(context).scaffoldBackgroundColor,
+              child: const CustomPaint(
                 painter: _PreviewMapPainter(points: []),
               ),
             ),
@@ -943,12 +940,13 @@ class _FootprintPreviewMap extends StatelessWidget {
       );
     }
 
-    final bounds = _PreviewBounds.from(footprints);
+    final bounds = _PreviewBounds.from(validFootprints);
+    final routeFootprints = mapRouteFootprints(validFootprints);
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: () => onSelect(null),
       child: Container(
-        color: AppColors.background,
+        color: Theme.of(context).scaffoldBackgroundColor,
         child: LayoutBuilder(
           builder: (context, constraints) {
             final size = Size(
@@ -956,13 +954,16 @@ class _FootprintPreviewMap extends StatelessWidget {
               constraints.maxHeight,
             );
             final points = [
-              for (final fp in footprints) bounds.positionOf(fp, size),
+              for (final fp in validFootprints) bounds.positionOf(fp, size),
+            ];
+            final routePoints = [
+              for (final fp in routeFootprints) bounds.positionOf(fp, size),
             ];
             return Stack(
               children: [
                 Positioned.fill(
                   child: CustomPaint(
-                    painter: _PreviewMapPainter(points: points),
+                    painter: _PreviewMapPainter(points: routePoints),
                   ),
                 ),
                 Positioned(
@@ -971,17 +972,17 @@ class _FootprintPreviewMap extends StatelessWidget {
                   right: 16,
                   child: _PreviewNotice(
                     notice: notice,
-                    count: footprints.length,
+                    count: validFootprints.length,
                   ),
                 ),
-                for (var i = 0; i < footprints.length; i++)
+                for (var i = 0; i < validFootprints.length; i++)
                   Positioned(
                     left: points[i].dx - 16,
                     top: points[i].dy - 16,
                     child: _PreviewFootprintPin(
-                      footprint: footprints[i],
-                      selected: footprints[i].id == selectedId,
-                      onTap: () => onSelect(footprints[i].id),
+                      footprint: validFootprints[i],
+                      selected: validFootprints[i].id == selectedId,
+                      onTap: () => onSelect(validFootprints[i].id),
                     ),
                   ),
               ],
@@ -1001,8 +1002,9 @@ class _PreviewNotice extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     return Material(
-      color: AppColors.surface,
+      color: colors.surface,
       borderRadius: BorderRadius.circular(8),
       elevation: 1,
       child: Padding(
@@ -1049,8 +1051,9 @@ class _MapToolTray extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     return Material(
-      color: AppColors.surface,
+      color: colors.surface,
       borderRadius: BorderRadius.circular(8),
       elevation: 1,
       child: Padding(
@@ -1348,7 +1351,7 @@ class _MapInfoRow extends StatelessWidget {
             child: Text(
               label,
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: AppColors.textSecondary,
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
                   ),
             ),
           ),
@@ -1375,8 +1378,11 @@ class _PreviewFootprintPin extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final color = _colorOf(footprint.type);
+    final colors = Theme.of(context).colorScheme;
+    final displayTitle =
+        const FootprintCatalogService().buildItem(footprint).displayTitle;
     return Tooltip(
-      message: footprint.name,
+      message: displayTitle,
       child: GestureDetector(
         onTap: onTap,
         child: AnimatedContainer(
@@ -1385,7 +1391,7 @@ class _PreviewFootprintPin extends StatelessWidget {
           height: selected ? 40 : 32,
           alignment: Alignment.center,
           decoration: BoxDecoration(
-            color: AppColors.surface,
+            color: colors.surface,
             shape: BoxShape.circle,
             border: Border.all(color: color, width: selected ? 3 : 2),
             boxShadow: [

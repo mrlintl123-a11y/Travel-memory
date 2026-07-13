@@ -22,16 +22,20 @@ class RouteNames {
   // 行程
   static const String tripDetail = '/trip/detail';
   static const String tripEdit = '/trip/edit';
+  static const String tripSuggestions = '/trip/suggestions';
 
   // 足迹
   static const String footprintDetail = '/footprint/detail';
   static const String footprintCreate = '/footprint/create';
   static const String checkinPlaces = '/checkins';
   static const String mapReadiness = '/map/readiness';
+  static const String footprintLocationMaintenance =
+      '/footprint/location-maintenance';
 
   // 相册
   static const String photoImport = '/photo/import';
   static const String photoGallery = '/photo/gallery';
+  static const String photoDetail = '/photo/detail';
   static const String photoFootprintDraft = '/photo/footprint-draft';
 
   // 攻略

@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
-import '../../../../app/theme/app_colors.dart';
 import '../../../../shared/widgets/empty_view.dart';
 import '../widgets/poster_painter.dart';
 
@@ -18,7 +17,6 @@ class PosterPreviewPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: AppColors.background,
       appBar: AppBar(title: const Text('生成海报')),
       body: EmptyView(
         icon: Icons.ios_share_outlined,

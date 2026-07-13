@@ -7,6 +7,7 @@ import '../../features/auth/presentation/pages/register_page.dart';
 import '../../features/discover/presentation/pages/discover_page.dart';
 import '../../features/footprint/presentation/pages/footprint_create_page.dart';
 import '../../features/footprint/presentation/pages/footprint_detail_page.dart';
+import '../../features/footprint/presentation/pages/footprint_geocoding_maintenance_page.dart';
 import '../../features/footprint/presentation/pages/footprint_list_page.dart';
 import '../../features/guide/presentation/pages/guide_detail_page.dart';
 import '../../features/guide/presentation/pages/guide_edit_page.dart';
@@ -18,6 +19,7 @@ import '../../features/map/presentation/pages/map_page.dart';
 import '../../features/onboarding/presentation/pages/onboarding_page.dart';
 import '../../features/permission/presentation/pages/permission_request_page.dart';
 import '../../features/photo/presentation/pages/photo_gallery_page.dart';
+import '../../features/photo/presentation/pages/photo_detail_page.dart';
 import '../../features/photo/presentation/pages/photo_footprint_draft_page.dart';
 import '../../features/photo/presentation/pages/photo_import_page_route.dart';
 import '../../features/profile/presentation/pages/profile_page.dart';
@@ -29,7 +31,9 @@ import '../../features/splash/presentation/pages/splash_page.dart';
 import '../../features/trip/presentation/pages/trip_detail_page.dart';
 import '../../features/trip/presentation/pages/trip_edit_page.dart';
 import '../../features/trip/presentation/pages/trip_list_page.dart';
+import '../../features/trip/presentation/pages/trip_suggestion_page.dart';
 import '../../core/providers/repository_providers.dart';
+import '../../core/services/place_search_service.dart';
 import 'route_names.dart';
 
 /// 全局路由 Provider
@@ -125,6 +129,11 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           return TripEditPage(tripId: extra is String ? extra : null);
         },
       ),
+      GoRoute(
+        path: RouteNames.tripSuggestions,
+        name: 'tripSuggestions',
+        builder: (context, state) => const TripSuggestionPage(),
+      ),
 
       // 足迹
       GoRoute(
@@ -142,22 +151,26 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           double? lat;
           double? lng;
           String? name;
+          PlaceSearchResult? place;
           if (extra is Map) {
             final footprintId = extra['footprintId'] as String?;
             lat = (extra['lat'] as num?)?.toDouble();
             lng = (extra['lng'] as num?)?.toDouble();
             name = extra['name'] as String?;
+            place = extra['place'] as PlaceSearchResult?;
             return FootprintCreatePage(
               footprintId: footprintId,
               initialLat: lat,
               initialLng: lng,
               initialName: name,
+              initialPlace: place,
             );
           }
           return FootprintCreatePage(
             initialLat: lat,
             initialLng: lng,
             initialName: name,
+            initialPlace: place,
           );
         },
       ),
@@ -171,6 +184,11 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         name: 'mapReadiness',
         builder: (context, state) => const MapReadinessPage(),
       ),
+      GoRoute(
+        path: RouteNames.footprintLocationMaintenance,
+        name: 'footprintLocationMaintenance',
+        builder: (context, state) => const FootprintGeocodingMaintenancePage(),
+      ),
 
       // 相册
       GoRoute(
@@ -182,6 +200,12 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         path: RouteNames.photoGallery,
         name: 'photoGallery',
         builder: (context, state) => const PhotoGalleryPage(),
+      ),
+      GoRoute(
+        path: '${RouteNames.photoDetail}/:id',
+        name: 'photoDetail',
+        builder: (context, state) =>
+            PhotoDetailPage(photoId: state.pathParameters['id']!),
       ),
       GoRoute(
         path: RouteNames.photoFootprintDraft,

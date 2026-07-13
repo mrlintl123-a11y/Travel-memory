@@ -45,6 +45,7 @@ dependencies:
   image: ^4.9.1
   uuid: ^4.4.0
   crypto: ^3.0.7
+  http: ^1.6.0
   collection: ^1.18.0
   logger: ^2.0.2+1
   freezed_annotation: ^2.4.1

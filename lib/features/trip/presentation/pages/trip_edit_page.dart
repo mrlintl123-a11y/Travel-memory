@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
-import '../../../../app/theme/app_colors.dart';
+import '../../../../app/theme/app_theme_tokens.dart';
 import '../../../../core/providers/repository_providers.dart';
 import '../../../../data/models/trip.dart';
 import '../../../../data/models/trip_memory_palette.dart';
@@ -230,8 +230,9 @@ class _MemoryPaletteSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     return Card(
-      color: AppColors.paper,
+      color: colors.surface,
       child: Padding(
         padding: const EdgeInsets.all(14),
         child: Column(
@@ -239,7 +240,11 @@ class _MemoryPaletteSection extends StatelessWidget {
           children: [
             Row(
               children: [
-                Icon(Icons.palette_outlined, color: current.primary, size: 20),
+                Icon(
+                  Icons.palette_outlined,
+                  color: colors.accentGraphic(current.primary),
+                  size: 20,
+                ),
                 const SizedBox(width: 8),
                 Text(
                   '回忆颜色',
@@ -249,7 +254,7 @@ class _MemoryPaletteSection extends StatelessWidget {
                 Text(
                   current.name,
                   style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: current.primary,
+                        color: colors.onSurfaceVariant,
                         fontWeight: FontWeight.w600,
                       ),
                 ),
@@ -296,17 +301,19 @@ class _MemoryPaletteSection extends StatelessWidget {
             Container(
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
-                color: current.surface,
+                color: colors.softTint(current.primary, alpha: 0.08),
                 borderRadius: BorderRadius.circular(8),
                 border: Border.all(
-                  color: current.primary.withValues(alpha: 0.2),
+                  color: colors
+                      .accentGraphic(current.primary)
+                      .withValues(alpha: 0.32),
                 ),
               ),
               child: Row(
                 children: [
                   Icon(
                     Icons.photo_filter_outlined,
-                    color: current.primary,
+                    color: colors.accentGraphic(current.primary),
                     size: 20,
                   ),
                   const SizedBox(width: 8),
@@ -390,6 +397,8 @@ class _PaletteChoice extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final accent = colors.accentGraphic(palette.primary);
     return InkWell(
       borderRadius: BorderRadius.circular(8),
       onTap: onTap,
@@ -397,10 +406,12 @@ class _PaletteChoice extends StatelessWidget {
         width: 102,
         padding: const EdgeInsets.all(10),
         decoration: BoxDecoration(
-          color: selected ? palette.surface : AppColors.surface,
+          color: selected
+              ? colors.softTint(palette.primary, alpha: 0.12)
+              : colors.surface,
           borderRadius: BorderRadius.circular(8),
           border: Border.all(
-            color: selected ? palette.primary : AppColors.divider,
+            color: selected ? accent : colors.outline,
             width: selected ? 1.4 : 0.5,
           ),
         ),
@@ -420,7 +431,7 @@ class _PaletteChoice extends StatelessWidget {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: selected ? palette.primary : AppColors.textPrimary,
+                    color: selected ? accent : colors.onSurface,
                     fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
                   ),
             ),
@@ -438,6 +449,7 @@ class _ColorDot extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     return Container(
       width: 16,
       height: 16,
@@ -445,7 +457,7 @@ class _ColorDot extends StatelessWidget {
       decoration: BoxDecoration(
         color: color,
         shape: BoxShape.circle,
-        border: Border.all(color: Colors.white, width: 1.5),
+        border: Border.all(color: colors.surface, width: 1.5),
       ),
     );
   }
@@ -464,6 +476,7 @@ class _CustomColorChoice extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     return Tooltip(
       message: palette.name,
       child: InkWell(
@@ -476,7 +489,7 @@ class _CustomColorChoice extends StatelessWidget {
             color: palette.primary,
             shape: BoxShape.circle,
             border: Border.all(
-              color: selected ? AppColors.textPrimary : Colors.white,
+              color: selected ? colors.onSurface : colors.surface,
               width: selected ? 2 : 1,
             ),
             boxShadow: [
@@ -488,9 +501,9 @@ class _CustomColorChoice extends StatelessWidget {
             ],
           ),
           child: selected
-              ? const Icon(
+              ? Icon(
                   Icons.check,
-                  color: Colors.white,
+                  color: readableForeground(palette.primary),
                   size: 16,
                 )
               : null,

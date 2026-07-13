@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -7,16 +9,20 @@ import '../../../../app/theme/app_colors.dart';
 import '../../../../core/providers/repository_providers.dart';
 import '../../../../core/services/imported_photo_storage_service.dart';
 import '../../../../core/services/local_image_import_service.dart';
+import '../../../../core/services/photo_import_progress.dart';
+import '../../../../core/services/photo_map_point_selection.dart';
+import '../../../../core/services/place_search_service.dart';
 import '../../../../core/utils/date_utils.dart';
+import '../../../../data/models/location_metadata.dart';
 import '../../../../data/models/photo.dart';
 import '../../../../shared/widgets/empty_view.dart';
 import '../../../../shared/widgets/travel_image.dart';
+import '../widgets/photo_import_progress_card.dart';
+import '../widgets/place_search_dialog.dart';
+import '../widgets/photo_map_picker_dialog.dart';
 
 class PhotoMetadataReviewPage extends ConsumerStatefulWidget {
-  const PhotoMetadataReviewPage({
-    super.key,
-    required this.candidates,
-  });
+  const PhotoMetadataReviewPage({super.key, required this.candidates});
 
   final List<LocalImageImportCandidate> candidates;
 
@@ -31,8 +37,10 @@ class _PhotoMetadataReviewPageState
   final _photoStorage = const ImportedPhotoStorageService();
   final Set<String> _footprintPaths = {};
   final Set<String> _expandedPaths = {};
+  final Set<String> _locationBatchPaths = {};
   final Map<String, _ManualMetadataControllers> _manualByPath = {};
   bool _confirming = false;
+  PhotoImportProgress? _progress;
 
   @override
   void initState() {
@@ -40,6 +48,11 @@ class _PhotoMetadataReviewPageState
     _footprintPaths.addAll(
       widget.candidates
           .where((candidate) => _canCreateFootprint(candidate))
+          .map((candidate) => candidate.path),
+    );
+    _locationBatchPaths.addAll(
+      widget.candidates
+          .where((candidate) => _canImport(candidate) && !candidate.hasGps)
           .map((candidate) => candidate.path),
     );
   }
@@ -56,86 +69,248 @@ class _PhotoMetadataReviewPageState
     final importable = widget.candidates.where(_canImport).toList();
     if (importable.isEmpty || _confirming) return;
 
-    setState(() => _confirming = true);
+    setState(() {
+      _confirming = true;
+      _progress = PhotoImportProgress(
+        current: 0,
+        total: importable.length,
+        stage: PhotoImportStage.readingPhotos,
+      );
+    });
     final repo = ref.read(photoRepositoryProvider);
     final footprintPhotoIds = <String>[];
     var imported = 0;
-    var skippedUnreadable = 0;
-
-    for (final candidate in importable) {
-      final isReadable = await _service.isReadableFile(candidate.path);
-      if (!isReadable) {
-        skippedUnreadable++;
-        continue;
-      }
-
-      late final String storedPath;
-      try {
-        storedPath = await _photoStorage.importFilePath(
-          candidate.path,
-          preferredFileName: candidate.fileName,
-        );
-      } catch (_) {
-        skippedUnreadable++;
-        continue;
-      }
-
-      final photo = await repo.create(
-        Photo(
-          id: '',
-          path: storedPath,
-          lat: _effectiveLat(candidate),
-          lng: _effectiveLng(candidate),
-          takenAt: _effectiveTakenAt(candidate),
-          width: candidate.width,
-          height: candidate.height,
-          source: candidate.source,
-          note: _manualByPath[candidate.path]?.placeName,
+    var duplicates = 0;
+    var missingGps = 0;
+    var missingTakenAt = 0;
+    final failures = <PhotoImportFailure>[
+      for (final candidate in widget.candidates.where(
+        (item) => !_canImport(item),
+      ))
+        PhotoImportFailure(
+          fileName: candidate.fileName,
+          reason: candidate.reason,
         ),
-      );
-      imported++;
+    ];
 
-      if (_footprintPaths.contains(candidate.path) &&
-          _canCreateFootprint(candidate)) {
-        footprintPhotoIds.add(photo.id);
+    try {
+      for (var index = 0; index < importable.length; index++) {
+        final candidate = importable[index];
+        _setProgress(
+          index + 1,
+          importable.length,
+          PhotoImportStage.readingPhotos,
+          candidate.fileName,
+        );
+        final isReadable = await _service.isReadableFile(candidate.path);
+        if (!isReadable) {
+          failures.add(
+            PhotoImportFailure(
+              fileName: candidate.fileName,
+              reason: '文件不可读，可能已移动或 iCloud Drive 尚未下载',
+            ),
+          );
+          continue;
+        }
+
+        try {
+          final file = File(candidate.path);
+          final stat = await file.stat();
+          _setProgress(
+            index + 1,
+            importable.length,
+            PhotoImportStage.checkingDuplicate,
+            candidate.fileName,
+          );
+          final contentHash = await _photoStorage
+              .contentHashForFile(file)
+              .timeout(const Duration(seconds: 60));
+          final duplicate = repo.findDuplicate(
+            contentHash: contentHash,
+            sourcePath: candidate.path,
+            fileSize: stat.size,
+            sourceModifiedAt: stat.modified,
+            takenAt: _effectiveTakenAt(candidate),
+            width: candidate.width,
+            height: candidate.height,
+          );
+          if (duplicate != null) {
+            duplicates++;
+            continue;
+          }
+
+          _setProgress(
+            index + 1,
+            importable.length,
+            PhotoImportStage.copyingPrivateFile,
+            candidate.fileName,
+          );
+          final storedPath = await _photoStorage.importFile(
+            file,
+            preferredFileName: candidate.fileName,
+          );
+          _setProgress(
+            index + 1,
+            importable.length,
+            PhotoImportStage.savingPhoto,
+            candidate.fileName,
+          );
+          final manual = _manualByPath[candidate.path];
+          final photo = await repo.create(
+            Photo(
+              id: '',
+              path: storedPath,
+              lat: _effectiveLat(candidate),
+              lng: _effectiveLng(candidate),
+              takenAt: _effectiveTakenAt(candidate),
+              width: candidate.width,
+              height: candidate.height,
+              source: candidate.source,
+              note: manual?.placeName,
+              locationSource: manual?.locationSource ??
+                  (candidate.hasGps ? PhotoLocationSource.exif : null),
+              locationName: manual?.placeName,
+              locationCity: manual?.locationCity,
+              locationRegion: manual?.locationRegion,
+              locationCountry: manual?.locationCountry,
+              locationAddress: manual?.locationAddress,
+              locationCountryCode: manual?.locationCountryCode,
+              locationAdministrativeArea: manual?.locationAdministrativeArea,
+              locationSubAdministrativeArea:
+                  manual?.locationSubAdministrativeArea,
+              locationDistrict: manual?.locationDistrict,
+              geocodingStatus:
+                  manual?.geocodingStatus ?? GeocodingStatus.notRequested,
+              geocodedAt: manual?.geocodedAt,
+              geocodingProvider: manual?.geocodingProvider,
+              coordinateSystem:
+                  manual?.coordinateSystem ?? CoordinateReferenceSystem.wgs84,
+              sourcePath: candidate.path,
+              originalFileName: candidate.fileName,
+              fileSize: stat.size,
+              sourceModifiedAt: stat.modified,
+              contentHash: contentHash,
+              importedAt: DateTime.now(),
+            ),
+          );
+          imported++;
+          if (!photo.hasGps) missingGps++;
+          if (photo.captureTime.needsMoreDetail) missingTakenAt++;
+
+          if (_footprintPaths.contains(candidate.path) &&
+              _canCreateFootprint(candidate)) {
+            footprintPhotoIds.add(photo.id);
+          }
+        } on FileSystemException {
+          failures.add(
+            PhotoImportFailure(
+              fileName: candidate.fileName,
+              reason: '文件不可读或复制失败',
+            ),
+          );
+        } catch (_) {
+          failures.add(
+            PhotoImportFailure(fileName: candidate.fileName, reason: '照片保存失败'),
+          );
+        }
+      }
+      _setProgress(
+        importable.length,
+        importable.length,
+        PhotoImportStage.preparingFootprints,
+        null,
+      );
+    } finally {
+      if (mounted) {
+        setState(() {
+          _confirming = false;
+          _progress = null;
+        });
       }
     }
 
     if (!mounted) return;
-    setState(() => _confirming = false);
-
-    if (imported == 0) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            skippedUnreadable > 0 ? '选中的照片路径已不可读，请重新选择文件。' : '没有可导入的照片。',
-          ),
-        ),
-      );
-      return;
-    }
-
-    final skippedText = skippedUnreadable > 0 ? '，跳过 $skippedUnreadable 张' : '';
+    await showPhotoImportSummaryDialog(
+      context,
+      PhotoImportSummary(
+        imported: imported,
+        duplicates: duplicates,
+        missingGps: missingGps,
+        missingTakenAt: missingTakenAt,
+        failures: failures,
+      ),
+    );
+    if (!mounted || imported == 0) return;
     if (footprintPhotoIds.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('已导入 $imported 张照片$skippedText，暂未生成足迹')),
-      );
       context.go(RouteNames.photoGallery);
       return;
     }
+    await GoRouter.of(
+      context,
+    ).pushReplacement(RouteNames.photoFootprintDraft, extra: footprintPhotoIds);
+  }
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          '已导入 $imported 张照片$skippedText，'
-          '${footprintPhotoIds.length} 张可继续生成足迹',
-        ),
-      ),
+  void _setProgress(
+    int current,
+    int total,
+    PhotoImportStage stage,
+    String? fileName,
+  ) {
+    if (!mounted) return;
+    setState(() {
+      _progress = PhotoImportProgress(
+        current: current,
+        total: total,
+        stage: stage,
+        fileName: fileName,
+      );
+    });
+  }
+
+  Future<void> _applyBatchLocation() async {
+    if (_locationBatchPaths.isEmpty) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('请先选择要批量补地点的照片')));
+      return;
+    }
+    final place = await showPlaceSearchDialog(context);
+    if (place == null || !mounted) return;
+    for (final candidate in widget.candidates.where(
+      (item) => _locationBatchPaths.contains(item.path),
+    )) {
+      _manualFor(candidate).applyPlace(place);
+    }
+    setState(() {
+      _expandedPaths.addAll(_locationBatchPaths);
+    });
+  }
+
+  Future<void> _applySingleLocation(LocalImageImportCandidate candidate) async {
+    final manual = _manualFor(candidate);
+    final place = await showPlaceSearchDialog(
+      context,
+      proximityHint: PlaceSearchProximity.validOrNull(manual.lat, manual.lng),
     );
-    await GoRouter.of(context).pushReplacement(
-      RouteNames.photoFootprintDraft,
-      extra: footprintPhotoIds,
+    if (place == null || !mounted) return;
+    manual.applyPlace(place);
+    setState(() {
+      _expandedPaths.add(candidate.path);
+    });
+  }
+
+  Future<void> _applySingleMapPoint(
+    LocalImageImportCandidate candidate,
+  ) async {
+    final manual = _manualFor(candidate);
+    final selection = await showPhotoMapPickerDialog(
+      context,
+      initialLat: manual.hasBothCoordinates ? manual.lat : null,
+      initialLng: manual.hasBothCoordinates ? manual.lng : null,
     );
+    if (selection == null || !mounted) return;
+    manual.applyMapPoint(selection);
+    setState(() => _expandedPaths.add(candidate.path));
   }
 
   @override
@@ -157,11 +332,25 @@ class _PhotoMetadataReviewPageState
 
     return Scaffold(
       appBar: AppBar(
+        automaticallyImplyLeading: !_confirming,
         title: const Text('检查照片元数据'),
         actions: [
           TextButton(
             onPressed: importableCount == 0 || _confirming ? null : _confirm,
-            child: Text(_confirming ? '导入中...' : '导入($importableCount)'),
+            child: _confirming
+                ? const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ),
+                      SizedBox(width: 6),
+                      Text('导入中...'),
+                    ],
+                  )
+                : Text('导入($importableCount)'),
           ),
         ],
       ),
@@ -172,7 +361,10 @@ class _PhotoMetadataReviewPageState
             importable: importableCount,
             ready: readyCount,
             selected: _footprintPaths.length,
+            batchSelected: _locationBatchPaths.length,
+            onApplyBatchLocation: _confirming ? null : _applyBatchLocation,
           ),
+          if (_progress != null) PhotoImportProgressCard(progress: _progress!),
           Expanded(
             child: ListView.separated(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
@@ -185,13 +377,17 @@ class _PhotoMetadataReviewPageState
                   candidate: candidate,
                   importable: _canImport(candidate),
                   canCreateFootprint: canCreateFootprint,
-                  selectedForFootprint:
-                      _footprintPaths.contains(candidate.path),
+                  selectedForFootprint: _footprintPaths.contains(
+                    candidate.path,
+                  ),
                   expanded: _expandedPaths.contains(candidate.path),
                   manual: _manualByPath[candidate.path],
                   effectiveTakenAt: _effectiveTakenAt(candidate),
                   effectiveLat: _effectiveLat(candidate),
                   effectiveLng: _effectiveLng(candidate),
+                  selectedForBatch: _locationBatchPaths.contains(
+                    candidate.path,
+                  ),
                   onToggleExpanded: _canImport(candidate)
                       ? () {
                           setState(() {
@@ -215,6 +411,23 @@ class _PhotoMetadataReviewPageState
                           });
                         }
                       : null,
+                  onBatchSelection: candidate.hasGps || !_canImport(candidate)
+                      ? null
+                      : (selected) {
+                          setState(() {
+                            if (selected) {
+                              _locationBatchPaths.add(candidate.path);
+                            } else {
+                              _locationBatchPaths.remove(candidate.path);
+                            }
+                          });
+                        },
+                  onSearchPlace: _canImport(candidate)
+                      ? () => _applySingleLocation(candidate)
+                      : null,
+                  onPickMapPoint: _canImport(candidate)
+                      ? () => _applySingleMapPoint(candidate)
+                      : null,
                 );
               },
             ),
@@ -231,7 +444,6 @@ class _PhotoMetadataReviewPageState
 
   bool _canCreateFootprint(LocalImageImportCandidate candidate) {
     return _canImport(candidate) &&
-        _effectiveTakenAt(candidate) != null &&
         _effectiveLat(candidate) != null &&
         _effectiveLng(candidate) != null;
   }
@@ -280,36 +492,52 @@ class _SummaryBanner extends StatelessWidget {
     required this.importable,
     required this.ready,
     required this.selected,
+    required this.batchSelected,
+    required this.onApplyBatchLocation,
   });
 
   final int total;
   final int importable;
   final int ready;
   final int selected;
+  final int batchSelected;
+  final VoidCallback? onApplyBatchLocation;
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     return Container(
       margin: const EdgeInsets.fromLTRB(16, 12, 16, 8),
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: AppColors.memoryMapTint,
+        color: colors.surfaceContainerHighest,
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: AppColors.divider, width: 0.5),
+        border: Border.all(color: colors.outline, width: 0.5),
       ),
-      child: Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Icon(Icons.fact_check_outlined, color: AppColors.primary),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Text(
-              '共 $total 张，$importable 张可导入，$ready 张可生成足迹。'
-              '元数据不足的照片会先进入照片库，可补充时间和经纬度后再生成足迹。',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
+          Row(
+            children: [
+              const Icon(Icons.fact_check_outlined, color: AppColors.primary),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  '共 $total 张，$importable 张可导入，$ready 张可生成足迹。'
+                  '缺少定位时可搜索地点或手动输入经纬度；拍摄时间可以未知或稍后补充。',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ),
+              const SizedBox(width: 8),
+              _CountPill(label: '足迹 $selected'),
+            ],
           ),
-          const SizedBox(width: 8),
-          _CountPill(label: '足迹 $selected'),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            onPressed: batchSelected == 0 ? null : onApplyBatchLocation,
+            icon: const Icon(Icons.add_location_alt_outlined),
+            label: Text('为选中的 $batchSelected 张照片批量补地点'),
+          ),
         ],
       ),
     );
@@ -327,8 +555,12 @@ class _MetadataCard extends StatelessWidget {
     required this.effectiveTakenAt,
     required this.effectiveLat,
     required this.effectiveLng,
+    required this.selectedForBatch,
     required this.onToggleExpanded,
     required this.onSelectedForFootprint,
+    required this.onBatchSelection,
+    required this.onSearchPlace,
+    required this.onPickMapPoint,
   });
 
   final LocalImageImportCandidate candidate;
@@ -340,8 +572,12 @@ class _MetadataCard extends StatelessWidget {
   final DateTime? effectiveTakenAt;
   final double? effectiveLat;
   final double? effectiveLng;
+  final bool selectedForBatch;
   final VoidCallback? onToggleExpanded;
   final ValueChanged<bool>? onSelectedForFootprint;
+  final ValueChanged<bool>? onBatchSelection;
+  final VoidCallback? onSearchPlace;
+  final VoidCallback? onPickMapPoint;
 
   @override
   Widget build(BuildContext context) {
@@ -380,10 +616,10 @@ class _MetadataCard extends StatelessWidget {
                           candidate.fileName,
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
-                          style:
-                              Theme.of(context).textTheme.titleSmall?.copyWith(
-                                    fontWeight: FontWeight.w600,
-                                  ),
+                          style: Theme.of(context)
+                              .textTheme
+                              .titleSmall
+                              ?.copyWith(fontWeight: FontWeight.w600),
                         ),
                       ),
                       Tooltip(
@@ -434,6 +670,27 @@ class _MetadataCard extends StatelessWidget {
                     ],
                   ),
                   const SizedBox(height: 8),
+                  if (effectiveLat == null || effectiveLng == null) ...[
+                    Text(
+                      '缺少定位，可手动补充地点',
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: AppColors.warning,
+                            fontWeight: FontWeight.w600,
+                          ),
+                    ),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Checkbox(
+                          value: selectedForBatch,
+                          onChanged: onBatchSelection == null
+                              ? null
+                              : (value) => onBatchSelection!(value ?? false),
+                        ),
+                        const Flexible(child: Text('加入批量补地点')),
+                      ],
+                    ),
+                  ],
                   _InfoLine(
                     icon: Icons.schedule_outlined,
                     text: effectiveTakenAt == null
@@ -446,7 +703,7 @@ class _MetadataCard extends StatelessWidget {
                     text: importable
                         ? canCreateFootprint
                             ? '这张照片会导入照片库，勾选后可继续生成足迹。'
-                            : '这张照片会先导入照片库；补充拍摄时间和经纬度后可生成足迹。'
+                            : '这张照片会先导入照片库；补充有效经纬度后可生成足迹。'
                         : '原因：${candidate.reason}',
                   ),
                   if (importable) ...[
@@ -465,7 +722,11 @@ class _MetadataCard extends StatelessWidget {
                     ),
                     if (expanded && manual != null) ...[
                       const SizedBox(height: 4),
-                      _ManualMetadataEditor(manual: manual!),
+                      _ManualMetadataEditor(
+                        manual: manual!,
+                        onSearchPlace: onSearchPlace,
+                        onPickMapPoint: onPickMapPoint,
+                      ),
                     ],
                   ],
                 ],
@@ -507,22 +768,48 @@ class _MetadataCard extends StatelessWidget {
 }
 
 class _ManualMetadataEditor extends StatelessWidget {
-  const _ManualMetadataEditor({required this.manual});
+  const _ManualMetadataEditor({
+    required this.manual,
+    required this.onSearchPlace,
+    required this.onPickMapPoint,
+  });
 
   final _ManualMetadataControllers manual;
+  final VoidCallback? onSearchPlace;
+  final VoidCallback? onPickMapPoint;
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     return Container(
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
-        color: AppColors.surfaceAlt,
+        color: colors.surfaceContainerHighest,
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: AppColors.divider, width: 0.5),
+        border: Border.all(color: colors.outline, width: 0.5),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              onPressed: onSearchPlace,
+              icon: const Icon(Icons.travel_explore),
+              label: const Text('搜索地点并选择候选坐标'),
+            ),
+          ),
+          const SizedBox(height: 8),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              key: const Key('metadata-review-map-picker'),
+              onPressed: onPickMapPoint,
+              icon: const Icon(Icons.map_outlined),
+              label: const Text('地图选点'),
+            ),
+          ),
+          const SizedBox(height: 8),
           TextField(
             controller: manual.takenAtCtrl,
             decoration: const InputDecoration(
@@ -538,7 +825,7 @@ class _ManualMetadataEditor extends StatelessWidget {
                 child: TextField(
                   controller: manual.latCtrl,
                   decoration: const InputDecoration(
-                    labelText: '纬度',
+                    labelText: '纬度（WGS84）',
                     hintText: '例如 31.2304',
                     isDense: true,
                   ),
@@ -553,7 +840,7 @@ class _ManualMetadataEditor extends StatelessWidget {
                 child: TextField(
                   controller: manual.lngCtrl,
                   decoration: const InputDecoration(
-                    labelText: '经度',
+                    labelText: '经度（WGS84）',
                     hintText: '例如 121.4737',
                     isDense: true,
                   ),
@@ -576,10 +863,10 @@ class _ManualMetadataEditor extends StatelessWidget {
           ),
           const SizedBox(height: 6),
           Text(
-            '不填写也会导入照片；补齐拍摄时间、纬度和经度后可勾选生成足迹。',
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: AppColors.textSecondary,
-                ),
+            '不会自动选择搜索结果。地图选点仅在确认后应用；不填写也会导入照片，所有坐标按 WGS84 保存。',
+            style: Theme.of(
+              context,
+            ).textTheme.bodySmall?.copyWith(color: colors.onSurfaceVariant),
           ),
         ],
       ),
@@ -588,27 +875,25 @@ class _ManualMetadataEditor extends StatelessWidget {
 }
 
 class _InfoLine extends StatelessWidget {
-  const _InfoLine({
-    required this.icon,
-    required this.text,
-  });
+  const _InfoLine({required this.icon, required this.text});
 
   final IconData icon;
   final String text;
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Icon(icon, size: 15, color: AppColors.textTertiary),
+        Icon(icon, size: 15, color: colors.onSurfaceVariant),
         const SizedBox(width: 6),
         Expanded(
           child: Text(
             text,
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: AppColors.textSecondary,
-                ),
+            style: Theme.of(
+              context,
+            ).textTheme.bodySmall?.copyWith(color: colors.onSurfaceVariant),
           ),
         ),
       ],
@@ -703,10 +988,11 @@ class _ManualMetadataControllers {
     required this.lngCtrl,
     required this.placeNameCtrl,
     required VoidCallback onChanged,
+    this.locationSource,
   }) : _onChanged = onChanged {
     takenAtCtrl.addListener(_onChanged);
-    latCtrl.addListener(_onChanged);
-    lngCtrl.addListener(_onChanged);
+    latCtrl.addListener(_onCoordinateChanged);
+    lngCtrl.addListener(_onCoordinateChanged);
     placeNameCtrl.addListener(_onChanged);
   }
 
@@ -728,6 +1014,7 @@ class _ManualMetadataControllers {
       ),
       placeNameCtrl: TextEditingController(),
       onChanged: onChanged,
+      locationSource: candidate.hasGps ? PhotoLocationSource.exif : null,
     );
   }
 
@@ -736,21 +1023,110 @@ class _ManualMetadataControllers {
   final TextEditingController lngCtrl;
   final TextEditingController placeNameCtrl;
   final VoidCallback _onChanged;
+  PhotoLocationSource? locationSource;
+  String? locationCity;
+  String? locationRegion;
+  String? locationCountry;
+  String? locationAddress;
+  String? locationCountryCode;
+  String? locationAdministrativeArea;
+  String? locationSubAdministrativeArea;
+  String? locationDistrict;
+  GeocodingStatus geocodingStatus = GeocodingStatus.notRequested;
+  DateTime? geocodedAt;
+  String? geocodingProvider;
+  CoordinateReferenceSystem coordinateSystem = CoordinateReferenceSystem.wgs84;
+  bool _applyingPlace = false;
 
   DateTime? get takenAt => _parseEditableDateTime(takenAtCtrl.text);
   double? get lat => _parseCoordinate(latCtrl.text, min: -90, max: 90);
   double? get lng => _parseCoordinate(lngCtrl.text, min: -180, max: 180);
-  bool get hasBothCoordinates => lat != null && lng != null;
+  bool get hasBothCoordinates {
+    final latitude = lat;
+    final longitude = lng;
+    if (latitude == null || longitude == null) return false;
+    return !(latitude == 0 && longitude == 0);
+  }
 
   String? get placeName {
     final value = placeNameCtrl.text.trim();
     return value.isEmpty ? null : value;
   }
 
+  void applyPlace(PlaceSearchResult place) {
+    final normalized = place.normalizedForDatabase();
+    _applyingPlace = true;
+    latCtrl.text = normalized.lat.toStringAsFixed(6);
+    lngCtrl.text = normalized.lng.toStringAsFixed(6);
+    placeNameCtrl.text = normalized.name;
+    locationSource = PhotoLocationSource.geocoded;
+    locationCity = normalized.city;
+    locationRegion = normalized.administrativeArea ?? normalized.region;
+    locationCountry = normalized.country;
+    locationAddress = normalized.address;
+    locationCountryCode = normalized.countryCode;
+    locationAdministrativeArea = normalized.administrativeArea;
+    locationSubAdministrativeArea = normalized.subAdministrativeArea;
+    locationDistrict = normalized.district;
+    geocodingStatus = GeocodingStatus.success;
+    geocodedAt = DateTime.now();
+    geocodingProvider = normalized.provider;
+    coordinateSystem = CoordinateReferenceSystem.wgs84;
+    _applyingPlace = false;
+    _onChanged();
+  }
+
+  void applyMapPoint(PhotoMapPointSelection selection) {
+    if (!selection.isValid) return;
+    final result = selection.location;
+    _applyingPlace = true;
+    latCtrl.text = selection.lat.toStringAsFixed(6);
+    lngCtrl.text = selection.lng.toStringAsFixed(6);
+    placeNameCtrl.text = result?.placeName ?? '';
+    locationSource = PhotoLocationSource.mapPoint;
+    locationCity = result?.city;
+    locationRegion = result?.effectiveAdministrativeArea;
+    locationCountry = result?.country;
+    locationAddress = result?.address;
+    locationCountryCode = result?.countryCode;
+    locationAdministrativeArea = result?.administrativeArea;
+    locationSubAdministrativeArea = result?.subAdministrativeArea;
+    locationDistrict = result?.district;
+    geocodingStatus = result == null
+        ? GeocodingStatus.notRequested
+        : result.isApproximate
+            ? GeocodingStatus.approximate
+            : GeocodingStatus.success;
+    geocodedAt = result == null ? null : selection.confirmedAt;
+    geocodingProvider = result?.provider;
+    coordinateSystem = CoordinateReferenceSystem.wgs84;
+    _applyingPlace = false;
+    _onChanged();
+  }
+
+  void _onCoordinateChanged() {
+    if (!_applyingPlace) {
+      locationSource = PhotoLocationSource.manual;
+      locationCity = null;
+      locationRegion = null;
+      locationCountry = null;
+      locationAddress = null;
+      locationCountryCode = null;
+      locationAdministrativeArea = null;
+      locationSubAdministrativeArea = null;
+      locationDistrict = null;
+      geocodingStatus = GeocodingStatus.notRequested;
+      geocodedAt = null;
+      geocodingProvider = null;
+      coordinateSystem = CoordinateReferenceSystem.wgs84;
+    }
+    _onChanged();
+  }
+
   void dispose() {
     takenAtCtrl.removeListener(_onChanged);
-    latCtrl.removeListener(_onChanged);
-    lngCtrl.removeListener(_onChanged);
+    latCtrl.removeListener(_onCoordinateChanged);
+    lngCtrl.removeListener(_onCoordinateChanged);
     placeNameCtrl.removeListener(_onChanged);
     takenAtCtrl.dispose();
     latCtrl.dispose();
@@ -786,7 +1162,11 @@ class _ManualMetadataControllers {
         minute > 59) {
       return null;
     }
-    return DateTime(year, month, day, hour, minute);
+    final parsed = DateTime(year, month, day, hour, minute);
+    if (parsed.year != year || parsed.month != month || parsed.day != day) {
+      return null;
+    }
+    return parsed;
   }
 
   static double? _parseCoordinate(

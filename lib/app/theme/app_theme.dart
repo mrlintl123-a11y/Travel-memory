@@ -32,7 +32,17 @@ class AppTheme {
         isLight ? AppColors.textTertiary : const Color(0xFF93A196);
     final surfaceAlt = isLight ? AppColors.surfaceAlt : const Color(0xFF303A33);
     final outline = isLight ? AppColors.divider : const Color(0xFF657267);
-    final primary = isLight ? AppColors.primary : const Color(0xFF94C7AE);
+    final primary = isLight ? AppColors.primaryDark : const Color(0xFFA8DDBF);
+    final onPrimary =
+        isLight ? AppColors.textOnPrimary : const Color(0xFF173529);
+    final secondary =
+        isLight ? const Color(0xFF765A12) : const Color(0xFFF0CE78);
+    final onSecondary =
+        isLight ? AppColors.textOnPrimary : const Color(0xFF352A08);
+    final tertiary =
+        isLight ? const Color(0xFFA94834) : const Color(0xFFFFB4A2);
+    final onTertiary =
+        isLight ? AppColors.textOnPrimary : const Color(0xFF45140A);
     final selectedSurface =
         isLight ? AppColors.primaryLight : const Color(0xFF355A49);
     final onSelectedSurface =
@@ -41,11 +51,11 @@ class AppTheme {
     final colorScheme = ColorScheme(
       brightness: brightness,
       primary: primary,
-      onPrimary: AppColors.textOnPrimary,
-      secondary: AppColors.secondary,
-      onSecondary: AppColors.textPrimary,
-      tertiary: AppColors.accent,
-      onTertiary: AppColors.textOnPrimary,
+      onPrimary: onPrimary,
+      secondary: secondary,
+      onSecondary: onSecondary,
+      tertiary: tertiary,
+      onTertiary: onTertiary,
       error: AppColors.error,
       onError: AppColors.textOnPrimary,
       surface: surface,
@@ -117,13 +127,29 @@ class AppTheme {
       ),
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
-          backgroundColor: AppColors.primary,
-          foregroundColor: AppColors.textOnPrimary,
+          backgroundColor: primary,
+          foregroundColor: onPrimary,
+          disabledBackgroundColor: onSurface.withValues(alpha: 0.12),
+          disabledForegroundColor: onSurface.withValues(alpha: 0.42),
           textStyle: AppTextStyles.button,
           minimumSize: const Size(0, 48),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(8),
           ),
+        ),
+      ),
+      floatingActionButtonTheme: FloatingActionButtonThemeData(
+        backgroundColor: primary,
+        foregroundColor: onPrimary,
+        focusColor: primary.withValues(alpha: 0.20),
+        hoverColor: primary.withValues(alpha: 0.16),
+      ),
+      elevatedButtonTheme: ElevatedButtonThemeData(
+        style: ElevatedButton.styleFrom(
+          backgroundColor: primary,
+          foregroundColor: onPrimary,
+          disabledBackgroundColor: onSurface.withValues(alpha: 0.12),
+          disabledForegroundColor: onSurface.withValues(alpha: 0.42),
         ),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
@@ -243,6 +269,17 @@ class AppTheme {
       popupMenuTheme: PopupMenuThemeData(
         color: surface,
         textStyle: textTheme.bodyMedium,
+      ),
+      snackBarTheme: SnackBarThemeData(
+        backgroundColor: onSurface,
+        contentTextStyle: textTheme.bodyMedium?.copyWith(color: surface),
+        actionTextColor:
+            isLight ? const Color(0xFFCFE1B9) : const Color(0xFF355A49),
+      ),
+      listTileTheme: ListTileThemeData(
+        textColor: onSurface,
+        iconColor: onSurfaceVariant,
+        subtitleTextStyle: textTheme.bodySmall,
       ),
       textSelectionTheme: TextSelectionThemeData(
         cursorColor: primary,

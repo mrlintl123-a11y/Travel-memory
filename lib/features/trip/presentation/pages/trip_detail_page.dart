@@ -4,9 +4,12 @@ import 'package:go_router/go_router.dart';
 
 import '../../../../app/routes/route_names.dart';
 import '../../../../app/theme/app_colors.dart';
+import '../../../../app/theme/app_theme_tokens.dart';
 import '../../../../core/providers/repository_providers.dart';
+import '../../../../core/services/footprint_catalog_service.dart';
 import '../../../../core/utils/date_utils.dart';
 import '../../../../data/models/footprint.dart';
+import '../../../../data/models/flexible_time.dart';
 import '../../../../data/models/photo.dart';
 import '../../../../data/models/trip.dart';
 import '../../../../data/models/trip_memory_palette.dart';
@@ -28,9 +31,14 @@ class _TripDetailPageState extends ConsumerState<TripDetailPage> {
   ) async {
     final allFootprints = ref.read(footprintRepositoryProvider).getAll()
       ..sort(
-        (a, b) => (b.visitedAt ?? b.createdAt ?? DateTime.now()).compareTo(
-          a.visitedAt ?? a.createdAt ?? DateTime.now(),
-        ),
+        (a, b) {
+          final comparison = FlexibleTime.compare(
+            a.visitTime,
+            b.visitTime,
+            descending: true,
+          );
+          return comparison != 0 ? comparison : a.id.compareTo(b.id);
+        },
       );
     if (allFootprints.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -88,7 +96,11 @@ class _TripDetailPageState extends ConsumerState<TripDetailPage> {
                                 }
                               });
                             },
-                      title: Text(footprint.name),
+                      title: Text(
+                        const FootprintCatalogService()
+                            .buildItem(footprint)
+                            .displayTitle,
+                      ),
                       subtitle: Text(
                         linkedIds.contains(footprint.id)
                             ? '已添加'
@@ -97,10 +109,7 @@ class _TripDetailPageState extends ConsumerState<TripDetailPage> {
                                 ? '已在其他行程，保存后会移动到这里'
                                 : [
                                     if (footprint.city != null) footprint.city,
-                                    if (footprint.visitedAt != null)
-                                      AppDateUtils.formatDate(
-                                        footprint.visitedAt!,
-                                      ),
+                                    footprint.visitTime.label,
                                   ].join(' · '),
                       ),
                     ),
@@ -185,9 +194,14 @@ class _TripDetailPageState extends ConsumerState<TripDetailPage> {
     }
     final list = result.values.toList();
     list.sort(
-      (a, b) => (b.takenAt ?? DateTime(1970)).compareTo(
-        a.takenAt ?? DateTime(1970),
-      ),
+      (a, b) {
+        final comparison = FlexibleTime.compare(
+          a.captureTime,
+          b.captureTime,
+          descending: true,
+        );
+        return comparison != 0 ? comparison : a.id.compareTo(b.id);
+      },
     );
     return list;
   }
@@ -262,7 +276,6 @@ class _TripDetailPageState extends ConsumerState<TripDetailPage> {
           const SizedBox(height: 16),
           if ((trip.description ?? '').isNotEmpty)
             Card(
-              color: AppColors.paper,
               child: Padding(
                 padding: const EdgeInsets.all(14),
                 child: Text(
@@ -323,12 +336,15 @@ class _TripMemoryHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final primary = colors.accentGraphic(palette.primary);
+    final route = colors.accentGraphic(palette.route);
     return Container(
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
-        color: palette.surface,
+        color: colors.softTint(palette.primary, alpha: 0.10),
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: palette.primary.withValues(alpha: 0.18)),
+        border: Border.all(color: primary.withValues(alpha: 0.32)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -340,7 +356,7 @@ class _TripMemoryHeader extends StatelessWidget {
               Text(
                 palette.name,
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: palette.primary,
+                      color: colors.onSurfaceVariant,
                       fontWeight: FontWeight.w600,
                     ),
               ),
@@ -348,11 +364,17 @@ class _TripMemoryHeader extends StatelessWidget {
           ),
           const SizedBox(height: 18),
           CustomPaint(
-            painter: _HeaderRoutePainter(color: palette.route),
+            painter: _HeaderRoutePainter(color: route),
             child: const SizedBox(height: 56, width: double.infinity),
           ),
           const SizedBox(height: 14),
-          Text(title, style: Theme.of(context).textTheme.headlineMedium),
+          Text(
+            title,
+            style: Theme.of(context).textTheme.headlineMedium?.copyWith(
+                  color: colors.onSurface,
+                  fontWeight: FontWeight.w700,
+                ),
+          ),
           const SizedBox(height: 6),
           Text(date, style: Theme.of(context).textTheme.bodySmall),
           const SizedBox(height: 14),
@@ -453,13 +475,23 @@ class _HeaderChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.12),
+        color: colors.softTint(color, alpha: 0.12),
         borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: colors.accentGraphic(color).withValues(alpha: 0.28),
+          width: 0.5,
+        ),
       ),
-      child: Text(label, style: Theme.of(context).textTheme.bodySmall),
+      child: Text(
+        label,
+        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              color: colors.onSurface,
+            ),
+      ),
     );
   }
 }
@@ -472,7 +504,6 @@ class _EmptyFootprintCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Card(
-      color: AppColors.paper,
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Row(
@@ -505,6 +536,10 @@ class _TripFootprintTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final accent = colors.accentGraphic(palette.primary);
+    final displayTitle =
+        const FootprintCatalogService().buildItem(footprint).displayTitle;
     return Card(
       margin: const EdgeInsets.only(bottom: 10),
       child: ListTile(
@@ -513,23 +548,22 @@ class _TripFootprintTile extends StatelessWidget {
           height: 34,
           alignment: Alignment.center,
           decoration: BoxDecoration(
-            color: palette.primary.withValues(alpha: 0.12),
+            color: colors.softTint(palette.primary, alpha: 0.14),
             shape: BoxShape.circle,
           ),
           child: Text(
             '${index + 1}',
             style: TextStyle(
-              color: palette.primary,
+              color: accent,
               fontWeight: FontWeight.w700,
             ),
           ),
         ),
-        title: Text(footprint.name),
+        title: Text(displayTitle),
         subtitle: Text(
           [
             if (footprint.city != null) footprint.city,
-            if (footprint.visitedAt != null)
-              AppDateUtils.formatDate(footprint.visitedAt!),
+            footprint.visitTime.label,
           ].join(' · '),
         ),
         trailing: const Icon(Icons.chevron_right),

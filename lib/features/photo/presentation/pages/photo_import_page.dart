@@ -13,10 +13,13 @@ import '../../../../core/providers/repository_providers.dart';
 import '../../../../core/services/imported_photo_storage_service.dart';
 import '../../../../core/services/local_image_import_service.dart';
 import '../../../../core/services/photo_import_metadata_resolver.dart';
+import '../../../../core/services/photo_import_progress.dart';
 import '../../../../core/services/photo_library_permission.dart';
 import '../../../../core/services/photo_service.dart';
 import '../../../../data/models/photo.dart';
 import 'photo_metadata_review_page.dart';
+import '../widgets/photo_import_collapsible_section.dart';
+import '../widgets/photo_import_progress_card.dart';
 
 enum _SmartPhotoFilter { all, withLocation, footprintReady, recentTravel }
 
@@ -57,6 +60,9 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage>
   bool _hasMoreAssets = false;
   bool _filterResolving = false;
   bool _localImporting = false;
+  bool _systemImporting = false;
+  PhotoImportProgress? _systemImportProgress;
+  PhotoImportProgress? _localPreparationProgress;
   bool _excludeScreenshots = false;
   _SmartPhotoFilter _smartFilter = _SmartPhotoFilter.all;
   int? _selectedYear;
@@ -65,6 +71,9 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage>
   int? _selectedAssetCount;
   int _albumLoadGeneration = 0;
   PhotoLibraryPermissionStatus? _photoLibraryPermission;
+  bool _localSectionExpanded = false;
+  bool _systemSectionExpanded = true;
+  bool _sectionExpansionInitialized = false;
 
   @override
   void initState() {
@@ -100,6 +109,7 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage>
     if (!permission.hasAccess) {
       if (!mounted) return;
       setState(() {
+        _initializeSectionExpansion(hasSystemAlbums: false);
         _photoLibraryPermission = permission;
         _albums = [];
         _selected = null;
@@ -120,6 +130,7 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage>
     final selected = _defaultAlbum(albums);
     if (!mounted) return;
     setState(() {
+      _initializeSectionExpansion(hasSystemAlbums: albums.isNotEmpty);
       _albums = albums;
       _selected = selected;
       _photoLibraryPermission = permission;
@@ -168,10 +179,7 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage>
     final count = albumToLoad == null
         ? null
         : await PhotoService.instance.getAssetCount(albumToLoad);
-    await _primeAssetFacts(
-      assets,
-      resolveGpsAsync: _requiresResolvedGpsFacts,
-    );
+    await _primeAssetFacts(assets, resolveGpsAsync: _requiresResolvedGpsFacts);
     if (!mounted || generation != _albumLoadGeneration) return;
     setState(() {
       _selected = album;
@@ -208,10 +216,7 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage>
       page: page,
       size: _assetPageSize,
     );
-    await _primeAssetFacts(
-      assets,
-      resolveGpsAsync: _requiresResolvedGpsFacts,
-    );
+    await _primeAssetFacts(assets, resolveGpsAsync: _requiresResolvedGpsFacts);
     if (!mounted || album.id != _activeAlbum?.id) return;
     final existingIds = _assets.map((asset) => asset.id).toSet();
     final newAssets =
@@ -356,70 +361,239 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage>
   }
 
   Future<void> _import() async {
-    if (_picked.isEmpty) return;
-    final repo = ref.read(photoRepositoryProvider);
-    int imported = 0;
-    int withGps = 0;
-    int skippedUnavailable = 0;
-    final metadataWarnings = <String>[];
-    final gpsPhotoIds = <String>[];
-    for (final id in _picked) {
-      final asset = await PhotoService.instance.findById(id);
-      if (asset == null) continue;
-      final file = await asset.file;
-      if (file == null) {
-        final fileName = await _assetFileName(asset, id);
-        metadataWarnings.add('$fileName 无法从系统相册导出，可能 iCloud 原图尚未下载。');
-        skippedUnavailable++;
-        continue;
-      }
-      final fileName = await _assetFileName(asset, file.path);
-      final metadata = await _resolveAssetMetadata(asset, file, fileName);
-      if (metadata.warning != null) {
-        metadataWarnings.add(metadata.warning!);
-      }
-      final storedPath = await _photoStorage.importFile(
-        file,
-        preferredFileName: fileName,
-      );
-      final photo = await repo.create(
-        Photo(
-          id: '',
-          path: storedPath,
-          lat: metadata.lat,
-          lng: metadata.lng,
-          takenAt: metadata.takenAt,
-          width: metadata.width,
-          height: metadata.height,
-          source: PhotoSource.gallery,
-        ),
-      );
-      imported++;
-      if (metadata.hasGps) {
-        withGps++;
-        gpsPhotoIds.add(photo.id);
-      }
-    }
-    if (!mounted) return;
-    final skippedText =
-        skippedUnavailable > 0 ? '，跳过 $skippedUnavailable 张' : '';
-    final warningText = metadataWarnings.isEmpty
-        ? ''
-        : '；${metadataWarnings.length} 张未读取 GPS：${metadataWarnings.first}';
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          '已导入 $imported 张，含 GPS $withGps 张$skippedText$warningText',
-        ),
-      ),
-    );
-    if (gpsPhotoIds.isEmpty) {
-      await Navigator.of(context).maybePop();
+    if (_systemImporting) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('正在导入中，请稍候')));
       return;
     }
+    if (_picked.isEmpty) return;
+
+    final selectedIds = _picked.toList();
+    setState(() {
+      _systemImporting = true;
+      _systemImportProgress = PhotoImportProgress(
+        current: 0,
+        total: selectedIds.length,
+        stage: PhotoImportStage.readingPhotos,
+      );
+    });
+    final repo = ref.read(photoRepositoryProvider);
+    var imported = 0;
+    var duplicates = 0;
+    var missingGps = 0;
+    var missingTakenAt = 0;
+    final failures = <PhotoImportFailure>[];
+    final importedPhotoIds = <String>[];
+
+    try {
+      for (var index = 0; index < selectedIds.length; index++) {
+        final id = selectedIds[index];
+        _setSystemProgress(
+          index + 1,
+          selectedIds.length,
+          PhotoImportStage.readingPhotos,
+          id,
+        );
+
+        if (repo.findDuplicate(assetId: id) != null) {
+          duplicates++;
+          continue;
+        }
+
+        final asset = await PhotoService.instance.findById(id);
+        if (asset == null) {
+          failures.add(PhotoImportFailure(fileName: id, reason: '系统相册照片已不可用'));
+          continue;
+        }
+        var fileName = await _assetFileName(asset, id);
+
+        bool? locallyAvailable;
+        try {
+          locallyAvailable = await asset
+              .isLocallyAvailable(isOrigin: true)
+              .timeout(const Duration(seconds: 5));
+        } catch (_) {
+          locallyAvailable = null;
+        }
+        _setSystemProgress(
+          index + 1,
+          selectedIds.length,
+          locallyAvailable == false
+              ? PhotoImportStage.downloadingICloud
+              : PhotoImportStage.readingPhotos,
+          fileName,
+        );
+
+        File? file;
+        try {
+          file = await asset.file.timeout(const Duration(seconds: 90));
+        } catch (_) {
+          failures.add(
+            PhotoImportFailure(
+              fileName: fileName,
+              reason: locallyAvailable == false ? 'iCloud 原图下载超时' : '照片读取超时',
+            ),
+          );
+          continue;
+        }
+        if (file == null) {
+          failures.add(
+            PhotoImportFailure(
+              fileName: fileName,
+              reason: 'iCloud 原图不可用或系统相册无法导出',
+            ),
+          );
+          continue;
+        }
+        fileName = await _assetFileName(asset, file.path);
+
+        _setSystemProgress(
+          index + 1,
+          selectedIds.length,
+          PhotoImportStage.parsingExif,
+          fileName,
+        );
+        PhotoImportMetadataResult metadata;
+        try {
+          metadata = await _resolveAssetMetadata(
+            asset,
+            file,
+            fileName,
+          ).timeout(const Duration(seconds: 90));
+        } catch (_) {
+          failures.add(
+            PhotoImportFailure(fileName: fileName, reason: 'EXIF 解析失败或读取超时'),
+          );
+          continue;
+        }
+
+        _setSystemProgress(
+          index + 1,
+          selectedIds.length,
+          PhotoImportStage.checkingDuplicate,
+          fileName,
+        );
+        try {
+          final stat = await file.stat();
+          final contentHash = await _photoStorage
+              .contentHashForFile(file)
+              .timeout(const Duration(seconds: 60));
+          final duplicate = repo.findDuplicate(
+            assetId: id,
+            contentHash: contentHash,
+            fileSize: stat.size,
+            takenAt: metadata.takenAt,
+            width: metadata.width,
+            height: metadata.height,
+          );
+          if (duplicate != null) {
+            duplicates++;
+            continue;
+          }
+
+          _setSystemProgress(
+            index + 1,
+            selectedIds.length,
+            PhotoImportStage.copyingPrivateFile,
+            fileName,
+          );
+          final storedPath = await _photoStorage.importFile(
+            file,
+            preferredFileName: fileName,
+          );
+
+          _setSystemProgress(
+            index + 1,
+            selectedIds.length,
+            PhotoImportStage.savingPhoto,
+            fileName,
+          );
+          final photo = await repo.create(
+            Photo(
+              id: '',
+              path: storedPath,
+              lat: metadata.lat,
+              lng: metadata.lng,
+              takenAt: metadata.takenAt,
+              width: metadata.width,
+              height: metadata.height,
+              source: PhotoSource.gallery,
+              locationSource:
+                  metadata.hasGps ? PhotoLocationSource.systemAsset : null,
+              assetId: id,
+              originalFileName: fileName,
+              fileSize: stat.size,
+              contentHash: contentHash,
+              importedAt: DateTime.now(),
+            ),
+          );
+          imported++;
+          importedPhotoIds.add(photo.id);
+          if (!photo.hasGps) missingGps++;
+          if (photo.takenAt == null) missingTakenAt++;
+        } on FileSystemException {
+          failures.add(
+            PhotoImportFailure(
+              fileName: fileName,
+              reason: '文件不可读或无法复制到 App 私有目录',
+            ),
+          );
+        } catch (_) {
+          failures.add(
+            PhotoImportFailure(fileName: fileName, reason: '照片保存失败'),
+          );
+        }
+      }
+
+      _setSystemProgress(
+        selectedIds.length,
+        selectedIds.length,
+        PhotoImportStage.preparingFootprints,
+        null,
+      );
+    } finally {
+      if (mounted) {
+        setState(() {
+          _systemImporting = false;
+          _systemImportProgress = null;
+          _picked.removeAll(selectedIds);
+        });
+      }
+    }
+
+    if (!mounted) return;
+    await showPhotoImportSummaryDialog(
+      context,
+      PhotoImportSummary(
+        imported: imported,
+        duplicates: duplicates,
+        missingGps: missingGps,
+        missingTakenAt: missingTakenAt,
+        failures: failures,
+      ),
+    );
+    if (!mounted || importedPhotoIds.isEmpty) return;
     await GoRouter.of(
       context,
-    ).pushReplacement(RouteNames.photoFootprintDraft, extra: gpsPhotoIds);
+    ).pushReplacement(RouteNames.photoFootprintDraft, extra: importedPhotoIds);
+  }
+
+  void _setSystemProgress(
+    int current,
+    int total,
+    PhotoImportStage stage,
+    String? fileName,
+  ) {
+    if (!mounted) return;
+    setState(() {
+      _systemImportProgress = PhotoImportProgress(
+        current: current,
+        total: total,
+        stage: stage,
+        fileName: fileName,
+      );
+    });
   }
 
   Future<PhotoImportMetadataResult> _resolveAssetMetadata(
@@ -476,11 +650,17 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage>
   }
 
   Future<void> _pickLocalFiles() async {
-    await _pickLocalImages(_localImportService.pickImageFiles);
+    await _pickLocalImages(
+      (onProgress) =>
+          _localImportService.pickImageFiles(onProgress: onProgress),
+    );
   }
 
   Future<void> _pickLocalFolder() async {
-    await _pickLocalImages(_localImportService.pickImageFolder);
+    await _pickLocalImages(
+      (onProgress) =>
+          _localImportService.pickImageFolder(onProgress: onProgress),
+    );
   }
 
   Future<void> _openPhotoLibrarySettings() async {
@@ -495,12 +675,36 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage>
   }
 
   Future<void> _pickLocalImages(
-    Future<List<LocalImageImportCandidate>> Function() loader,
+    Future<List<LocalImageImportCandidate>> Function(
+      LocalImageInspectionProgress onProgress,
+    ) loader,
   ) async {
-    if (_localImporting) return;
-    setState(() => _localImporting = true);
+    if (_localImporting || _systemImporting) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('正在导入中，请稍候')));
+      return;
+    }
+    setState(() {
+      _localImporting = true;
+      _localPreparationProgress = const PhotoImportProgress(
+        current: 0,
+        total: 0,
+        stage: PhotoImportStage.readingPhotos,
+      );
+    });
     try {
-      final candidates = await loader();
+      final candidates = await loader((current, total, fileName) {
+        if (!mounted) return;
+        setState(() {
+          _localPreparationProgress = PhotoImportProgress(
+            current: current,
+            total: total,
+            stage: PhotoImportStage.parsingExif,
+            fileName: fileName,
+          );
+        });
+      });
       if (!mounted) return;
       if (candidates.isEmpty) return;
       await Navigator.of(context).push(
@@ -514,7 +718,12 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage>
         context,
       ).showSnackBar(const SnackBar(content: Text('无法读取所选文件，请确认路径可访问')));
     } finally {
-      if (mounted) setState(() => _localImporting = false);
+      if (mounted) {
+        setState(() {
+          _localImporting = false;
+          _localPreparationProgress = null;
+        });
+      }
     }
   }
 
@@ -538,10 +747,11 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage>
         body: ListView(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
           children: [
-            if (_localImporting) const LinearProgressIndicator(minHeight: 2),
+            if (_localPreparationProgress != null)
+              PhotoImportProgressCard(progress: _localPreparationProgress!),
             _buildLocalImportPanel(context),
             const SizedBox(height: 16),
-            _buildPhotoLibraryStatusCard(context),
+            _buildUnavailableSystemPhotoSection(context),
           ],
         ),
       );
@@ -553,38 +763,35 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage>
           title: const Text('导入照片'),
           actions: [
             TextButton(
-              onPressed: _picked.isEmpty ? null : _import,
-              child: Text('导入(${_picked.length})'),
+              onPressed: _picked.isEmpty || _systemImporting ? null : _import,
+              child: _systemImporting
+                  ? const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        ),
+                        SizedBox(width: 6),
+                        Text('导入中...'),
+                      ],
+                    )
+                  : Text('导入(${_picked.length})'),
             ),
           ],
         ),
         body: Column(
           children: [
-            if (_localImporting) const LinearProgressIndicator(minHeight: 2),
-            _buildLocalImportPanel(context),
-            _buildSystemAlbumHeader(context),
-            SizedBox(
-              height: 56,
-              child: ListView.separated(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                itemCount: _albums.length,
-                separatorBuilder: (_, __) => const SizedBox(width: 8),
-                itemBuilder: (_, i) {
-                  final album = _albums[i];
-                  final selected = album.id == _selected?.id;
-                  return ChoiceChip(
-                    avatar: Icon(_albumIcon(album), size: 16),
-                    label: Text(_albumName(album)),
-                    selected: selected,
-                    onSelected: selected ? null : (_) => _switchAlbum(album),
-                    selectedColor: _selectedChipColor(context),
-                  );
-                },
+            if (_systemImportProgress != null)
+              PhotoImportProgressCard(
+                progress: _systemImportProgress!,
+                iCloudHint: true,
               ),
-            ),
-            _buildDateFilterBar(context),
-            _buildSmartFilterBar(context),
+            if (_localPreparationProgress != null)
+              PhotoImportProgressCard(progress: _localPreparationProgress!),
+            _buildLocalImportPanel(context),
+            _buildSystemPhotoSection(context),
             _buildGridDensityBar(context),
             Expanded(child: _buildAssetBrowser(context)),
           ],
@@ -623,13 +830,15 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage>
     return IconButton(
       icon: const Icon(Icons.arrow_back),
       tooltip: '返回',
-      onPressed: () {
-        if (context.canPop()) {
-          context.pop();
-          return;
-        }
-        context.go(RouteNames.map);
-      },
+      onPressed: _systemImporting || _localImporting
+          ? null
+          : () {
+              if (context.canPop()) {
+                context.pop();
+                return;
+              }
+              context.go(RouteNames.map);
+            },
     );
   }
 
@@ -648,6 +857,21 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage>
 
   Color _secondaryTextColor(BuildContext context) {
     return Theme.of(context).colorScheme.onSurfaceVariant;
+  }
+
+  void _initializeSectionExpansion({required bool hasSystemAlbums}) {
+    if (_sectionExpansionInitialized) return;
+    _localSectionExpanded = !hasSystemAlbums;
+    _systemSectionExpanded = hasSystemAlbums;
+    _sectionExpansionInitialized = true;
+  }
+
+  void _toggleLocalSection() {
+    setState(() => _localSectionExpanded = !_localSectionExpanded);
+  }
+
+  void _toggleSystemSection() {
+    setState(() => _systemSectionExpanded = !_systemSectionExpanded);
   }
 
   Widget _buildDateFilterBar(BuildContext context) {
@@ -830,10 +1054,7 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage>
 
   void _setPhotoTileExtent(double value) {
     setState(() {
-      _photoTileExtent = value.clamp(
-        _minPhotoTileExtent,
-        _maxPhotoTileExtent,
-      );
+      _photoTileExtent = value.clamp(_minPhotoTileExtent, _maxPhotoTileExtent);
       _panZoomStartTileExtent = _photoTileExtent;
     });
   }
@@ -846,10 +1067,7 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage>
     final scale = event.scale;
     if (scale <= 0) return;
     final nextExtent = _panZoomStartTileExtent * scale;
-    final clamped = nextExtent.clamp(
-      _minPhotoTileExtent,
-      _maxPhotoTileExtent,
-    );
+    final clamped = nextExtent.clamp(_minPhotoTileExtent, _maxPhotoTileExtent);
     if ((clamped - _photoTileExtent).abs() < 0.5) return;
     setState(() => _photoTileExtent = clamped);
   }
@@ -900,10 +1118,7 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage>
     if (_smartFilter == filter) return;
     final generation = _albumLoadGeneration;
     setState(() => _smartFilter = filter);
-    await _primeAssetFacts(
-      _assets,
-      resolveGpsAsync: _requiresResolvedGpsFacts,
-    );
+    await _primeAssetFacts(_assets, resolveGpsAsync: _requiresResolvedGpsFacts);
     await _fillFilteredResults(generation: generation);
   }
 
@@ -922,12 +1137,9 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage>
           padding: const EdgeInsets.all(24),
           child: Text(
             '这个相册里没有可读取的照片。',
-            style: Theme.of(
-              context,
-            )
-                .textTheme
-                .bodyMedium
-                ?.copyWith(color: _secondaryTextColor(context)),
+            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                  color: _secondaryTextColor(context),
+                ),
           ),
         ),
       );
@@ -1001,19 +1213,16 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage>
         children: [
           Text(
             section.title,
-            style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                  fontWeight: FontWeight.w700,
-                ),
+            style: Theme.of(
+              context,
+            ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
           ),
           const SizedBox(width: 8),
           Text(
             '${section.assets.length} 张已加载',
-            style: Theme.of(
-              context,
-            )
-                .textTheme
-                .bodySmall
-                ?.copyWith(color: _secondaryTextColor(context)),
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: _secondaryTextColor(context),
+                ),
           ),
         ],
       ),
@@ -1372,41 +1581,38 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage>
     );
   }
 
+  Widget _buildUnavailableSystemPhotoSection(BuildContext context) {
+    final permission = _photoLibraryPermission;
+    final summary =
+        permission != null && !permission.hasAccess ? '需要相册权限' : '暂无可读取照片';
+    return PhotoImportCollapsibleSection(
+      key: const ValueKey('photo-import-system-section'),
+      title: '系统照片',
+      summary: summary,
+      icon: Icons.photo_library_outlined,
+      expanded: _systemSectionExpanded,
+      onToggle: _toggleSystemSection,
+      margin: EdgeInsets.zero,
+      child: _buildPhotoLibraryStatusCard(context),
+    );
+  }
+
   Widget _buildLocalImportPanel(BuildContext context) {
-    return Container(
-      margin: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: _surfaceAltColor(context),
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: _outlineColor(context), width: 0.5),
-      ),
+    return PhotoImportCollapsibleSection(
+      key: const ValueKey('photo-import-local-section'),
+      title: '本地照片',
+      summary: _localImporting ? '正在读取所选照片' : '文件或文件夹',
+      icon: Icons.folder_open_outlined,
+      expanded: _localSectionExpanded,
+      onToggle: _toggleLocalSection,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              const Icon(Icons.folder_open_outlined, color: AppColors.primary),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  '本地图片',
-                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                        fontWeight: FontWeight.w700,
-                      ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 4),
           Text(
             '从 Finder、下载、AirDrop、外接硬盘或 iCloud Drive 选择图片，先检查 EXIF 再生成足迹。',
-            style: Theme.of(
-              context,
-            )
-                .textTheme
-                .bodySmall
-                ?.copyWith(color: _secondaryTextColor(context)),
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: _secondaryTextColor(context),
+                ),
           ),
           const SizedBox(height: 12),
           Wrap(
@@ -1430,33 +1636,62 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage>
     );
   }
 
-  Widget _buildSystemAlbumHeader(BuildContext context) {
-    final isLimited = _photoLibraryPermission?.state == PermissionState.limited;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
+  Widget _buildSystemPhotoSection(BuildContext context) {
+    return PhotoImportCollapsibleSection(
+      key: const ValueKey('photo-import-system-section'),
+      title: '系统照片',
+      summary: _albumSummary(),
+      icon: Icons.photo_library_outlined,
+      expanded: _systemSectionExpanded,
+      onToggle: _toggleSystemSection,
+      margin: const EdgeInsets.fromLTRB(16, 0, 16, 6),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          _buildSystemAlbumDetails(context),
+          SizedBox(
+            height: 48,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: _albums.length,
+              separatorBuilder: (_, __) => const SizedBox(width: 8),
+              itemBuilder: (_, i) {
+                final album = _albums[i];
+                final selected = album.id == _selected?.id;
+                return ChoiceChip(
+                  avatar: Icon(_albumIcon(album), size: 16),
+                  label: Text(_albumName(album)),
+                  selected: selected,
+                  onSelected: selected ? null : (_) => _switchAlbum(album),
+                  selectedColor: _selectedChipColor(context),
+                );
+              },
+            ),
+          ),
+          _buildDateFilterBar(context),
+          _buildSmartFilterBar(context),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSystemAlbumDetails(BuildContext context) {
+    final isLimited = _photoLibraryPermission?.state == PermissionState.limited;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (isLimited) ...[
           Row(
             children: [
               const Icon(
-                Icons.photo_library_outlined,
-                size: 18,
-                color: AppColors.primary,
+                Icons.info_outline,
+                size: 14,
+                color: AppColors.warning,
               ),
-              const SizedBox(width: 6),
-              Text(
-                '系统相册',
-                style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                      fontWeight: FontWeight.w700,
-                    ),
-              ),
-              const SizedBox(width: 8),
+              const SizedBox(width: 4),
               Expanded(
                 child: Text(
-                  _albumSummary(),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+                  '当前是系统相册受限访问，只会显示 macOS 已授权给 Travel Mate 的照片。',
                   style: Theme.of(context).textTheme.bodySmall?.copyWith(
                         color: _secondaryTextColor(context),
                       ),
@@ -1464,39 +1699,15 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage>
               ),
             ],
           ),
-          if (isLimited) ...[
-            const SizedBox(height: 4),
-            Row(
-              children: [
-                const Icon(
-                  Icons.info_outline,
-                  size: 14,
-                  color: AppColors.warning,
-                ),
-                const SizedBox(width: 4),
-                Expanded(
-                  child: Text(
-                    '当前是系统相册受限访问，只会显示 macOS 已授权给 Travel Mate 的照片。',
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: _secondaryTextColor(context),
-                        ),
-                  ),
-                ),
-              ],
-            ),
-          ],
           const SizedBox(height: 4),
-          Text(
-            '选择照片后点右上角导入；向下滚动会继续加载更早照片。',
-            style: Theme.of(
-              context,
-            )
-                .textTheme
-                .bodySmall
-                ?.copyWith(color: _secondaryTextColor(context)),
-          ),
         ],
-      ),
+        Text(
+          '选择照片后点右上角导入；向下滚动会继续加载更早照片。',
+          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: _secondaryTextColor(context),
+              ),
+        ),
+      ],
     );
   }
 }

@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../../../app/routes/route_names.dart';
 import '../../../../app/theme/app_colors.dart';
+import '../../../../app/theme/app_theme_tokens.dart';
 import '../../../../core/providers/repository_providers.dart';
 import '../../../../core/utils/date_utils.dart';
 import '../../../../data/repositories/footprint_repository.dart';
@@ -28,13 +29,16 @@ class TripListPage extends ConsumerWidget {
           title: const Text('行程'),
           bottom: list.isEmpty
               ? null
-              : const TabBar(
-                  tabs: [
+              : TabBar(
+                  tabs: const [
                     Tab(text: '计划中'),
                     Tab(text: '进行中'),
                     Tab(text: '已完成'),
                   ],
-                  indicatorColor: AppColors.primary,
+                  indicatorColor: Theme.of(context).colorScheme.primary,
+                  labelColor: Theme.of(context).colorScheme.onSurface,
+                  unselectedLabelColor:
+                      Theme.of(context).colorScheme.onSurfaceVariant,
                 ),
         ),
         body: list.isEmpty
@@ -71,8 +75,6 @@ class TripListPage extends ConsumerWidget {
         floatingActionButton: list.isEmpty
             ? null
             : FloatingActionButton(
-                backgroundColor: AppColors.primary,
-                foregroundColor: AppColors.textOnPrimary,
                 onPressed: () => context.push(RouteNames.tripEdit),
                 child: const Icon(Icons.add),
               ),
@@ -118,8 +120,9 @@ class _TripCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = trip.memoryPalette;
+    final colors = Theme.of(context).colorScheme;
     return Card(
-      color: palette.surface,
+      color: colors.softTint(palette.primary, alpha: 0.09),
       child: InkWell(
         borderRadius: BorderRadius.circular(8),
         onTap: () => context.push('${RouteNames.tripDetail}/${trip.id}'),
@@ -135,13 +138,17 @@ class _TripCard extends StatelessWidget {
                   children: [
                     Row(
                       children: [
-                        _StatusDot(color: _statusColor(trip.status)),
+                        _StatusDot(
+                          color: colors.accentGraphic(
+                            _statusColor(trip.status),
+                          ),
+                        ),
                         const SizedBox(width: 6),
                         Text(
                           _statusName(trip.status),
                           style:
                               Theme.of(context).textTheme.bodySmall?.copyWith(
-                                    color: _statusColor(trip.status),
+                                    color: colors.onSurfaceVariant,
                                     fontWeight: FontWeight.w600,
                                   ),
                         ),
@@ -150,7 +157,7 @@ class _TripCard extends StatelessWidget {
                           palette.name,
                           style:
                               Theme.of(context).textTheme.bodySmall?.copyWith(
-                                    color: palette.primary,
+                                    color: colors.onSurfaceVariant,
                                   ),
                         ),
                       ],
@@ -158,7 +165,10 @@ class _TripCard extends StatelessWidget {
                     const SizedBox(height: 6),
                     Text(
                       trip.title,
-                      style: Theme.of(context).textTheme.titleLarge,
+                      style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                            color: colors.onSurface,
+                            fontWeight: FontWeight.w700,
+                          ),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
@@ -191,9 +201,9 @@ class _TripCard extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 6),
-              const Icon(
+              Icon(
                 Icons.chevron_right,
-                color: AppColors.textTertiary,
+                color: colors.onSurfaceVariant,
               ),
             ],
           ),
@@ -226,13 +236,14 @@ class _MemoryCover extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     return Container(
       width: 84,
       height: 98,
       decoration: BoxDecoration(
-        color: AppColors.surface,
+        color: colors.surface,
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: AppColors.divider, width: 0.5),
+        border: Border.all(color: colors.outline, width: 0.5),
       ),
       padding: const EdgeInsets.all(8),
       child: Stack(
@@ -240,7 +251,7 @@ class _MemoryCover extends StatelessWidget {
           Positioned.fill(
             child: Container(
               decoration: BoxDecoration(
-                color: palette.surface,
+                color: colors.softTint(palette.primary, alpha: 0.14),
                 borderRadius: BorderRadius.circular(6),
               ),
             ),
@@ -250,7 +261,9 @@ class _MemoryCover extends StatelessWidget {
             top: 16,
             bottom: 22,
             child: CustomPaint(
-              painter: _RouteLinePainter(color: palette.route),
+              painter: _RouteLinePainter(
+                color: colors.accentGraphic(palette.route),
+              ),
               size: const Size(44, 48),
             ),
           ),
@@ -274,7 +287,7 @@ class _MemoryCover extends StatelessWidget {
                   ? Icons.photo_album_outlined
                   : Icons.map_outlined,
               size: 18,
-              color: palette.primary,
+              color: colors.accentGraphic(palette.primary),
             ),
           ),
         ],
@@ -364,16 +377,21 @@ class _MetaChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.12),
+        color: colors.softTint(color, alpha: 0.12),
         borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: colors.accentGraphic(color).withValues(alpha: 0.28),
+          width: 0.5,
+        ),
       ),
       child: Text(
         label,
         style: Theme.of(context).textTheme.bodySmall?.copyWith(
-              color: AppColors.textPrimary,
+              color: colors.onSurface,
             ),
       ),
     );

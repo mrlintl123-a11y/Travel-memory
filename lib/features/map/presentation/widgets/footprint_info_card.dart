@@ -5,7 +5,7 @@ import 'package:go_router/go_router.dart';
 import '../../../../app/routes/route_names.dart';
 import '../../../../app/theme/app_colors.dart';
 import '../../../../core/providers/repository_providers.dart';
-import '../../../../core/utils/date_utils.dart';
+import '../../../../core/services/footprint_catalog_service.dart';
 import '../../../../data/models/footprint.dart';
 import '../../../../shared/widgets/travel_image.dart';
 import '../providers/map_providers.dart';
@@ -19,24 +19,38 @@ class FootprintInfoCard extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final fp = ref.watch(footprintRepositoryProvider).getById(footprintId);
+    final colors = Theme.of(context).colorScheme;
 
     if (fp == null) return const SizedBox.shrink();
     final photoRepo = ref.watch(photoRepositoryProvider);
-    final firstPhoto =
-        fp.photoIds.isEmpty ? null : photoRepo.getById(fp.photoIds.first);
+    final linkedPhotos = photoRepo
+        .getAll()
+        .where(
+          (photo) =>
+              fp.photoIds.contains(photo.id) || photo.footprintId == fp.id,
+        )
+        .toList();
+    final firstPhoto = linkedPhotos.isEmpty ? null : linkedPhotos.first;
+    final catalogItem = const FootprintCatalogService().buildItem(
+      fp,
+      linkedPhotos: linkedPhotos,
+    );
 
     return SafeArea(
       top: false,
       child: Container(
         margin: const EdgeInsets.fromLTRB(16, 0, 16, 16),
         decoration: BoxDecoration(
-          color: AppColors.surface,
+          color: colors.surface,
           borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: colors.outline),
           boxShadow: [
             BoxShadow(
-              color: Colors.black.withValues(alpha: 0.06),
-              blurRadius: 14,
-              offset: const Offset(0, 3),
+              color: colors.shadow.withValues(
+                alpha: colors.brightness == Brightness.light ? 0.16 : 0.34,
+              ),
+              blurRadius: 18,
+              offset: const Offset(0, 5),
             ),
           ],
         ),
@@ -60,8 +74,11 @@ class FootprintInfoCard extends ConsumerWidget {
                     children: [
                       Expanded(
                         child: Text(
-                          fp.name,
-                          style: Theme.of(context).textTheme.titleMedium,
+                          catalogItem.displayTitle,
+                          style: Theme.of(context)
+                              .textTheme
+                              .titleMedium
+                              ?.copyWith(color: colors.onSurface),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
@@ -76,18 +93,27 @@ class FootprintInfoCard extends ConsumerWidget {
                       ),
                     ],
                   ),
-                  if (fp.city != null || fp.address != null)
-                    Text(
-                      [fp.city, fp.address].whereType<String>().join(' · '),
-                      style: Theme.of(context).textTheme.bodySmall,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
+                  Text(
+                    [
+                      catalogItem.location.pathLabel,
+                      if (catalogItem.location.isApproximate) '近似地区',
+                      if (fp.address?.trim().isNotEmpty == true) fp.address!,
+                    ].join(' · '),
+                    style: Theme.of(context)
+                        .textTheme
+                        .bodySmall
+                        ?.copyWith(color: colors.onSurfaceVariant),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                   if (fp.note != null && fp.note!.isNotEmpty) ...[
                     const SizedBox(height: 8),
                     Text(
                       fp.note!,
-                      style: Theme.of(context).textTheme.bodyMedium,
+                      style: Theme.of(context)
+                          .textTheme
+                          .bodyMedium
+                          ?.copyWith(color: colors.onSurface),
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                     ),
@@ -95,29 +121,33 @@ class FootprintInfoCard extends ConsumerWidget {
                   const SizedBox(height: 12),
                   Row(
                     children: [
-                      if (fp.visitedAt != null) ...[
-                        const Icon(
-                          Icons.calendar_today_outlined,
-                          size: 14,
-                          color: AppColors.textTertiary,
-                        ),
-                        const SizedBox(width: 4),
-                        Text(
-                          AppDateUtils.formatDate(fp.visitedAt!),
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                        const SizedBox(width: 16),
-                      ],
+                      Icon(
+                        Icons.calendar_today_outlined,
+                        size: 14,
+                        color: colors.onSurfaceVariant,
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        fp.visitTime.label,
+                        style: Theme.of(context)
+                            .textTheme
+                            .bodySmall
+                            ?.copyWith(color: colors.onSurfaceVariant),
+                      ),
+                      const SizedBox(width: 16),
                       if (fp.photoIds.isNotEmpty) ...[
-                        const Icon(
+                        Icon(
                           Icons.photo_outlined,
                           size: 14,
-                          color: AppColors.textTertiary,
+                          color: colors.onSurfaceVariant,
                         ),
                         const SizedBox(width: 4),
                         Text(
                           '${fp.photoIds.length} 张照片',
-                          style: Theme.of(context).textTheme.bodySmall,
+                          style: Theme.of(context)
+                              .textTheme
+                              .bodySmall
+                              ?.copyWith(color: colors.onSurfaceVariant),
                         ),
                       ],
                       const Spacer(),
@@ -155,14 +185,15 @@ class _FootprintPhotoPreview extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     final url =
         filePath != null && filePath!.startsWith('http') ? filePath : null;
     final color = switch (type) {
-      FootprintType.attraction => AppColors.primary,
-      FootprintType.restaurant => AppColors.secondary,
+      FootprintType.attraction => colors.primary,
+      FootprintType.restaurant => colors.secondary,
       FootprintType.hotel => AppColors.info,
       FootprintType.transport => AppColors.info,
-      FootprintType.other => AppColors.accent,
+      FootprintType.other => colors.tertiary,
     };
     return Stack(
       children: [
@@ -172,7 +203,7 @@ class _FootprintPhotoPreview extends StatelessWidget {
           decoration: BoxDecoration(
             color: color.withValues(alpha: 0.1),
             borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: AppColors.divider, width: 0.5),
+            border: Border.all(color: colors.outline, width: 0.5),
           ),
           child: (filePath != null && filePath!.isNotEmpty) || url != null
               ? TravelImage(
@@ -208,17 +239,18 @@ class _GpsDot extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     return Container(
       width: 20,
       height: 20,
-      decoration: const BoxDecoration(
-        color: AppColors.memoryPhotoBadge,
+      decoration: BoxDecoration(
+        color: colors.secondaryContainer,
         shape: BoxShape.circle,
       ),
-      child: const Icon(
+      child: Icon(
         Icons.location_on,
         size: 12,
-        color: AppColors.textPrimary,
+        color: colors.onSecondaryContainer,
       ),
     );
   }
