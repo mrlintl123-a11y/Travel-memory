@@ -1,195 +1,326 @@
-# 足迹 Travel Mate
+# Travel Mate 足迹
 
-一款本地优先的旅行记录应用。它以照片为入口、以地图为线索，将带有 GPS 信息的旅行照片整理为足迹、行程和可分享的回忆卡片。
+<p align="center">
+  <img src="assets/icons/app_icon.svg" width="96" alt="Travel Mate app icon">
+</p>
 
-> 当前版本为 Flutter 多端体验稿，重点验证“导入照片 -> 生成足迹 -> 归入行程 -> 回看与分享”的完整记录闭环。
+<p align="center">
+  一款本地优先的旅行记忆应用：从照片出发，整理地点、足迹与行程，再回看属于自己的旅行地图。
+</p>
 
-![Flutter](https://img.shields.io/badge/Flutter-3.27%2B-02569B?logo=flutter)
-![Dart](https://img.shields.io/badge/Dart-3.6%2B-0175C2?logo=dart)
-![Version](https://img.shields.io/badge/version-0.1.1-6B9080)
-![Platform](https://img.shields.io/badge/platform-Web%20%7C%20macOS%20%7C%20iOS%20%7C%20Android-7DA9C4)
+<p align="center">
+  <img alt="Flutter 3.27+" src="https://img.shields.io/badge/Flutter-3.27%2B-02569B?logo=flutter">
+  <img alt="Dart 3.6+" src="https://img.shields.io/badge/Dart-3.6%2B-0175C2?logo=dart">
+  <img alt="Stable local-v0.3" src="https://img.shields.io/badge/stable-local--v0.3-2F6B5F">
+  <img alt="Platforms" src="https://img.shields.io/badge/platform-macOS%20%7C%20iOS%20%7C%20Android%20%7C%20Web-59636E">
+</p>
 
-## 产品方向
+## 项目简介
 
-足迹不是攻略社区，也不是重型行程规划工具。应用围绕私人旅行记录设计：
+Travel Mate 围绕“照片 -> 地点 -> 足迹 -> 行程 -> 回忆”构建完整的本地旅行记录闭环。它不是攻略社区，也不是重型行程规划器；产品重点是帮助用户从已有照片中恢复旅行时间线，并在明确确认后形成可编辑、可回看的私人旅行档案。
 
-1. 从相册导入旅行照片。
-2. 读取照片时间与 EXIF GPS 信息。
-3. 确认地点名称并生成地图足迹。
-4. 将足迹整理为一趟行程。
-5. 为行程选择专属回忆调色盘。
-6. 生成旅行海报或回看照片路线。
+当前稳定基线：
 
-设计研究参考了“圆圆旅行”的轻盈地图气质，但产品结构、代码与视觉实现均为独立设计。整体采用“地图记忆感”：地图负责串联线索，照片负责承载内容，每趟旅行可以拥有不同的颜色记忆。
+- Git tag：`local-v0.3-photo-intelligence`
+- Git commit：`9b13a95f5755abbf5b0154ffdeff845047111cdf`
+- 验证结果：`flutter analyze` 通过，206 项测试通过，macOS 与 Web Release 构建通过
+- 主要运行目标：macOS；iOS、Android 与 Web 保留对应实现或降级入口
 
-## 核心能力
+> `pubspec.yaml` 中的包版本仍是内部构建版本。对当前稳定功能范围的识别，请以 Git tag 和 commit 为准。
 
-| 模块 | 当前能力 | 状态 |
-|---|---|---|
-| 相册导入 | 多选照片、读取拍摄时间与 GPS、生成待确认足迹 | 移动端与桌面端可用；Web 提供限制说明与示例流程 |
-| 地图 | 在线开放底图、足迹点、路线、定位、长按或右键创建足迹 | 已实现 |
-| 行程 | 封面、日期、地点标签、足迹数量和回忆调色盘 | 已实现 |
-| 足迹 | 景点、美食、住宿、交通等分类记录，照片优先展示 | 已实现 |
-| 分享 | 使用行程颜色生成旅行海报预览 | 已实现初版 |
-| 账号 | 本地注册、密码登录和一次性演示验证码 | 已实现体验稿 |
-| 管理员模式 | 功能开关、地图模式、离线包登记与调试状态 | 已实现；不读取用户私人记录 |
-| 精选攻略 | 自有摘要、目的地标签、来源平台和外链 | 已实现初版 |
-| 离线地图 | 选择并登记 MBTiles、PMTiles 或合规瓦片包 | 仅完成管理流程，真实离线渲染待接入 |
-| 云同步 | 跨设备账号、照片和行程同步 | 尚未接入后端 |
+## 核心流程
 
-## 回忆调色盘
+1. 从系统相册、Finder 文件或文件夹导入照片。
+2. 读取拍摄时间、EXIF GPS 和系统相册元数据，并保存 App 私有副本。
+3. 检查重复内容，补充或修正地点、坐标和部分时间。
+4. 将带有有效 GPS 的照片整理成足迹。
+5. 按时间与地点聚合足迹，由用户确认后创建行程。
+6. 在地图、足迹列表、行程详情和分享海报中回看旅行。
 
-应用不强制所有旅行使用同一颜色。每趟行程都可以使用独立调色盘，并将颜色应用到行程卡片、路线、详情页和分享海报。
+## 当前能力
 
-当前版本支持：
+### 照片导入可靠性
 
-- 多组预设回忆色。
-- 用户自定义行程主色。
-- 全局导航、文字和状态颜色保持稳定，避免可用性随行程颜色变化。
+- 支持系统相册、本地文件和文件夹三类入口。
+- 系统相册可以持续加载更早照片，不局限于“最近”列表。
+- 本地照片与系统相册区域可以独立折叠，保留筛选、缩放和选择状态。
+- 批量导入显示当前进度、当前文件和处理阶段。
+- 能区分读取照片、下载 iCloud 原图、解析 EXIF、检查重复、复制私有文件、保存记录和准备足迹等阶段。
+- 导入期间阻止重复点击，结束后汇总成功、重复、缺少 GPS、缺少时间和失败项目。
+- iCloud 原图不可用、读取超时或单张解析失败时保留可理解的失败原因，不中断其余照片。
 
-后续计划从一张代表照片提取主色、辅助色与路线色，让一趟旅程的视觉基调来自用户真实的照片记忆。
+### 照片库与重复管理
 
-## 隐私原则
+- 按可用状态、地点状态和足迹关联状态浏览已导入照片。
+- 支持照片详情查看与编辑，包括地点、GPS、拍摄时间、备注和足迹关系。
+- 时间支持精确日期、年月、仅年份和未知，不使用伪造日期填补缺失部分。
+- 强重复可由内容哈希、系统相册 asset ID、App 私有路径或稳定来源信息判断。
+- 疑似重复综合文件名、时间、尺寸、文件大小和 GPS 接近度判断。
+- 清理前由用户选择保留项，并同步解除相关足迹或行程引用。
+- 物理删除仅针对没有其他引用的 App 私有副本；不会删除 Photos 系统相册或 Finder 原图。
 
-- 旅行照片、足迹、行程、攻略和登录会话默认保存在当前设备。
-- 当前版本没有上传用户照片或旅行记录的后端服务。
-- 管理员模式是维护入口，不提供用户列表，也不读取照片、足迹、行程或私人攻略。
-- 精选攻略采用自有摘要与来源外链，不复制第三方平台用户正文。
-- 清除应用数据或卸载应用前，请确认重要内容已经另行备份。
+### 地点搜索与 GPS 识别
 
-## 地图说明
+- 默认提供全球地点搜索，不根据界面语言或 IP 地址强行限定地区。
+- Apple 平台使用 MapKit / CLGeocoder，Android 使用系统 Geocoder。
+- 可使用 Photon 全球地点服务（OpenStreetMap 数据），在线服务不可用时回退到有限离线目录。
+- 支持照片原始 GPS 逆地理编码，以及国家、行政区、城市和区县等结构化字段。
+- 支持地图选点、手动经纬度和用户明确选择搜索候选。
+- 统一以 WGS84 保存坐标，并记录地点来源、Provider 和识别状态。
+- 批量地区识别具备串行请求、缓存、限流、超时、重试和失败恢复。
+- 海上或偏远坐标可保存“最近城市”近似地区，同时始终保留原始 GPS，不把地图点移动到城市中心。
+- Provider 只提供候选；涉及照片或关联足迹的修改需要用户确认。
 
-当前地图使用 `flutter_map` 加载开放在线瓦片，并配置主、备两个瓦片源。无网络或瓦片加载失败时，应用会回退到本地足迹预览，已有足迹数据仍保留在设备中。
+### 足迹整理
 
-离线地图目前只完成文件选择、格式识别和状态登记，尚未在地图组件中真实渲染。计划优先支持区域级 MBTiles，随后评估 PMTiles 或 MapLibre。Google、Apple 和高德地图的商业瓦片不会被直接下载并打包为跨平台离线地图。
+- 从有效 GPS 照片生成足迹，包括缺少精确日期但仍有年份、年月或未知时间的照片。
+- 支持景点、餐厅、酒店、交通和其他类型。
+- 足迹列表支持关键词、年份、月份、国家/地区和城市筛选。
+- 支持按旅行时间排序和按结构化地点分组。
+- 未命名足迹使用稳定 fallback 标题，不暴露内部 ID。
+- 详情页在宽窗口使用双栏布局，在窄窗口使用纵向布局。
+- 图片预览限制合理尺寸，并提供可缩放的高清查看器。
+- 已有 GPS 足迹可以批量补充结构化地区，失败时保留原始数据并允许重试。
 
-生产环境应使用获得授权并满足服务条款的地图供应商。可通过编译参数替换在线瓦片源：
+### 行程与建议
 
-```bash
-flutter run \
-  --dart-define=OPEN_MAP_TILE_URL=https://your.tile.server/{z}/{x}/{y}.png \
-  --dart-define=OPEN_MAP_FALLBACK_TILE_URL=https://your.backup.server/{z}/{x}/{y}.png
-```
+- 行程支持标题、日期、目的地、封面、足迹关联和独立回忆调色盘。
+- 行程建议根据旅行时间、GPS 距离和结构化地点在本地生成。
+- 未知时间或只有年份、年月的记录会按保守规则处理，不被强行归入错误日期。
+- 建议阶段为只读，不会创建或修改正式行程。
+- 用户可以查看建议、调整足迹、修改名称、忽略建议或恢复已忽略建议。
+- 只有在用户明确确认后才创建正式 Trip，并更新已选足迹的关联关系。
 
-高德地图仍是国内 Android/iOS 在线地图的候选方案。申请步骤：
+### 地图、分享与界面
 
-1. 在[高德开放平台](https://lbs.amap.com/)创建应用。
-2. 分别创建 Android 与 iOS Key，并配置正确的包名、SHA1 或 Bundle ID。
-3. 按平台写入原生配置，同时完成高德隐私合规初始化。
-4. 接入兼容当前 Flutter 构建链路的高德插件或原生封装。
+- 使用 `flutter_map` 展示开放在线底图、足迹点和旅行路线。
+- 支持定位、地图选点、POI 搜索和足迹信息卡片。
+- 在线瓦片失败时可切换备用源；已有本地记录不会因地图网络失败而丢失。
+- 行程可使用预设或自定义回忆颜色，并应用于卡片、路线、详情和海报。
+- 提供旅行海报预览及平台允许范围内的保存/分享入口。
+- 明暗主题覆盖地图弹层、行程卡片、发现页、足迹卡片、Dialog、Chip、TextField 和菜单等常用控件。
+- 紧凑窗口与桌面宽窗口均有响应式布局和对比度测试。
 
-仅设置 `--dart-define=AMAP_KEY=...` 不会自动接入高德 SDK，也不会替代 Android/iOS 原生 Key 配置。完整调研见 [MAP_INTEGRATION_RESEARCH.md](MAP_INTEGRATION_RESEARCH.md)。
+## 隐私与数据安全
+
+Travel Mate 是本地优先应用，但“本地优先”不等于所有功能都完全离线。
+
+### 默认保存在设备上的内容
+
+- 照片索引、足迹、行程、私人攻略、设置和本地账号会话。
+- Hive 数据库与 SharedPreferences 状态。
+- 从系统相册或 Finder 导入后创建的 App 私有照片副本。
+- 重复检测使用的内容哈希、文件大小和来源元数据。
+
+### 不会执行的操作
+
+- 当前版本没有把用户照片、足迹或行程上传到 Travel Mate 后端。
+- 删除照片记录时不会删除 Photos 系统相册或 Finder 原图。
+- 行程建议在用户确认前不会写入 Trip 或修改 Footprint。
+- 管理员页面不提供用户私人记录浏览入口。
+
+### 可能产生网络请求的功能
+
+- 在线地图会向配置的瓦片服务请求当前视野中的地图瓦片。
+- 地点搜索和逆地理编码可能向 Apple、Android 系统 Provider 或 Photon 发送查询文字、坐标和地区偏好。
+- 精选攻略中的外部链接会在用户主动打开时访问第三方网站。
+
+在使用在线地点服务前，请结合目标平台和发布地区补充隐私政策、Provider 条款及应用商店隐私声明。清除应用数据或卸载应用前，应先确认重要记录已有独立备份；当前版本尚未提供云端自动恢复。
 
 ## 平台差异
 
-| 平台 | 地图 | 相册导入 | 海报分享 |
+| 平台 | 照片导入 | 地点能力 | 构建与定位 |
 |---|---|---|---|
-| Web | 在线开放底图 | 浏览器不能直接列出系统相册，当前使用说明页与示例流程 | 预览 |
-| macOS | 在线开放底图 | 系统文件与相册能力 | 预览与系统分享 |
-| iOS | 在线开放底图 | `photo_manager` 系统授权 | 预览、保存与系统分享 |
-| Android | 在线开放底图 | `photo_manager` 系统授权 | 预览、保存与系统分享 |
+| macOS | Photos、Finder 文件与文件夹；支持 App 私有副本 | MapKit、CLGeocoder、Photon、离线有限目录 | 当前主要完整体验；Release 已验证 |
+| iOS | `photo_manager` 系统相册入口 | MapKit、CLGeocoder、Photon、离线有限目录 | 已包含原生 MethodChannel；需在目标设备继续发布验证 |
+| Android | `photo_manager` 与系统文件能力 | Android Geocoder、Photon、离线有限目录 | 已包含原生 MethodChannel；需配置 Android 工具链验证 |
+| Web | 不直接枚举原生系统相册，使用平台降级页面 | Photon/离线能力按浏览器环境降级 | Release 已验证，主要用于界面与基础流程预览 |
 
-## 技术栈
+macOS Release 具备以下 Sandbox entitlement：
+
+- `com.apple.security.network.client`
+- `com.apple.security.files.user-selected.read-only`
+- `com.apple.security.personal-information.location`
+- `com.apple.security.personal-information.photos-library`
+
+## 技术架构
+
+```mermaid
+flowchart LR
+    UI["Feature pages and widgets"] --> State["Riverpod providers"]
+    State --> Services["Import, geocoding, duplicate and suggestion services"]
+    Services --> Repositories["Local repositories"]
+    Repositories --> Storage["Hive and SharedPreferences"]
+    Services --> Files["App private photo storage"]
+    Services --> Channels["Flutter MethodChannel"]
+    Channels --> Native["MapKit / CLGeocoder / Android Geocoder / Photos"]
+    Services --> Online["Photon and map tile providers"]
+```
+
+主要技术栈：
 
 - Flutter / Dart
 - Riverpod 状态管理
 - go_router 路由
-- Hive + SharedPreferences 本地存储
+- Hive + SharedPreferences 本地持久化
 - flutter_map + latlong2 地图渲染
-- photo_manager + image_picker 相册与图片选择
+- photo_manager + image_picker + file_selector 照片与文件入口
 - geolocator + permission_handler 定位与权限
+- MapKit / CLGeocoder / Android Geocoder 原生地点能力
+- Photon + OpenStreetMap 全球地点候选
+- crypto 内容哈希与本地密码 salted hash
 - share_plus + gal 分享与保存
-- crypto 本地密码 salted hash
 
 ## 项目结构
 
 ```text
 lib/
-├── app/                 # 应用入口、路由与主题
-├── core/                # 常量、服务、Provider 和工具
-├── data/                # 模型与本地 Repository
-├── features/            # 按业务拆分的页面与交互
-│   ├── auth/            # 登录与注册
-│   ├── admin/           # 维护控制台
-│   ├── map/             # 地图与地图整备
-│   ├── photo/           # 相册导入与足迹确认
-│   ├── footprint/       # 足迹列表、创建与详情
-│   ├── trip/            # 行程列表、编辑与详情
+├── app/                 # 应用入口、路由、主题与设计 token
+├── core/
+│   ├── providers/       # Riverpod Provider
+│   └── services/        # 导入、地点、地图、重复检测、行程建议等服务
+├── data/
+│   ├── models/          # Photo、Footprint、Trip、FlexibleTime 等模型
+│   └── repositories/    # Hive 本地 Repository
+├── features/            # 按业务域组织的页面与交互
+│   ├── photo/           # 导入、照片库、详情、重复清理、足迹草稿
+│   ├── footprint/       # 足迹列表、详情、创建和地区维护
+│   ├── trip/            # 行程、编辑、详情和行程建议
+│   ├── map/             # 地图、POI 搜索和地图整备
 │   ├── guide/           # 私人攻略
-│   ├── discover/        # 精选攻略
-│   ├── share/           # 分享预览与海报
-│   └── settings/        # 设置
+│   ├── discover/        # 精选内容入口
+│   ├── share/           # 海报与分享预览
+│   ├── auth/            # 本地账号体验
+│   └── settings/        # 设置与维护入口
 └── shared/              # 跨模块共享组件
 
-assets/                  # 图标、图片与静态数据
+android/                 # Android 原生工程与地点 MethodChannel
+ios/                     # iOS 原生工程与 Apple 地点服务
+macos/                   # macOS 原生工程、Photos 元数据和 entitlements
+web/                     # Flutter Web 入口
+assets/                  # 图标、图片和静态数据
 native_config/           # 原生权限与配置参考
-test/                    # Flutter 测试
+test/                    # 单元、组件、响应式和安全边界测试
 ```
 
-## 本地运行
+## 本地开发
 
 ### 环境要求
 
-- Flutter 3.27 或更高版本
-- Dart 3.6 或更高版本
-- iOS/macOS：Xcode 15 或更高版本
-- Android：Android Studio 与 Android SDK
-- iOS 首次构建需要 CocoaPods
+- Flutter `>=3.27.0`
+- Dart `>=3.6.0 <4.0.0`
+- macOS / iOS：Xcode 15 或更高版本、CocoaPods
+- Android：Android Studio、Android SDK、JDK 17
 
-当前版本已使用 Flutter 3.44.1、Dart 3.12.1 完成 Web、macOS 和 Android 构建验证。
+当前稳定基线使用 Flutter 3.44.1、Dart 3.12.1 验证。
 
-### 安装依赖
+### 获取代码与依赖
 
 ```bash
+git clone git@github.com:mrlintl123-a11y/Travel-memory.git
+cd Travel-memory
 flutter pub get
-flutter doctor
+flutter doctor -v
 ```
 
-### 启动
+国内网络环境可按需使用 Flutter 官方社区镜像：
 
 ```bash
-# Web
-flutter run -d chrome
+export PUB_HOSTED_URL=https://pub.flutter-io.cn
+export FLUTTER_STORAGE_BASE_URL=https://storage.flutter-io.cn
+flutter pub get
+```
 
+### 启动应用
+
+```bash
 # macOS
 flutter run -d macos
 
-# 查看可用的 iOS / Android 设备
+# Web
+flutter run -d chrome
+
+# 查看 iOS / Android 设备
 flutter devices
 flutter run -d <device-id>
 ```
 
 项目已包含 Flutter 平台目录，正常克隆后不需要再次执行 `flutter create .`。
 
+## 验证与构建
+
 ### 质量检查
 
 ```bash
-flutter analyze
-flutter test
+flutter pub get
+flutter analyze --no-pub
+flutter test --no-pub
+git diff --check
 ```
 
-## 原生权限
+当前稳定基线包含 206 项通过的测试，覆盖：
 
-iOS 与 Android 需要根据目标能力配置以下权限：
+- 照片导入、EXIF 和 iCloud 失败处理
+- 内容哈希与重复照片清理安全边界
+- 照片元数据、部分时间和足迹同步
+- 地点搜索、坐标转换、逆地理编码和批量恢复
+- 行程建议的只读阶段、确认创建和忽略状态
+- 足迹详情响应式布局和主题对比度
+- macOS 地点服务及 network entitlement 配置
 
-- 相册读取与照片位置信息
-- 使用期间定位
-- 相机
-- 网络状态与网络访问
+### Release 构建
 
-参考片段位于 [native_config](native_config)。实际发布前应再次核对 iOS `Info.plist`、Android `AndroidManifest.xml`、系统最低版本和应用商店隐私声明。
+```bash
+flutter build macos --release --no-pub
+flutter build web --release --no-pub
+```
 
-## 设计语言
+macOS 产物：
 
-- 背景使用浅雾白，保留充足留白，但不做大面积复古奶油色。
-- 全局主色为莫兰迪绿，用于导航、主操作和稳定状态。
-- 圆形足迹点、细路线、照片角标和轻标签贯穿地图、行程、详情与海报。
-- 卡片以轻边线和层级为主，阴影克制，圆角约 `8px`。
-- 行程级回忆色只影响与该行程相关的内容，不覆盖全局交互语义。
+```text
+build/macos/Build/Products/Release/travel_mate.app
+```
 
-详细产品与页面规范见 [PRODUCT_GUIDE.md](PRODUCT_GUIDE.md)。
+Web 产物：
 
-## 文档
+```text
+build/web/
+```
+
+Flutter Web 不建议直接双击 `index.html` 运行；开发阶段优先使用 `flutter run -d chrome`，部署时使用静态 Web Server。
+
+## 地图与地点服务配置
+
+默认地图使用开放在线瓦片，并支持主、备瓦片源。生产环境应使用已获授权且符合服务条款的地图供应商：
+
+```bash
+flutter run -d macos \
+  --dart-define=OPEN_MAP_TILE_URL=https://your.tile.server/{z}/{x}/{y}.png \
+  --dart-define=OPEN_MAP_FALLBACK_TILE_URL=https://your.backup.server/{z}/{x}/{y}.png
+```
+
+Photon 搜索使用 OpenStreetMap 数据，界面会展示相应 attribution。Apple 与 Android 系统地点服务不需要在 Dart 层写入 API Key，但仍受平台权限、网络状态、服务配额和发布条款约束。
+
+高德地图仍属于后续专项接入候选。仅设置 `AMAP_KEY` 不会自动完成 SDK、包名、签名、隐私初始化和原生配置。详细调研见 [MAP_INTEGRATION_RESEARCH.md](MAP_INTEGRATION_RESEARCH.md)。
+
+## 数据兼容与升级
+
+- 当前稳定版本兼容已有本地 Hive 记录。
+- 升级到当前版本不要求清空 Hive，也不要求重新导入照片。
+- 旧记录缺少结构化地点、内容哈希或时间精度时，会按可空字段和维护流程逐步补全。
+- 在任何手工迁移、清理或重装前，建议先备份应用数据目录和重要照片。
+
+## 已知限制
+
+- 当前没有真实云端账号、跨设备同步或自动备份恢复。
+- 本地账号与演示验证码只用于设备内体验，不等同于生产身份系统。
+- Web 不具备与 macOS/iOS/Android 相同的系统相册和本地文件语义。
+- 离线地图目前完成文件登记与状态管理，尚未接入 MBTiles/PMTiles 的真实底图渲染。
+- 在线地图与地点 Provider 可能因网络、系统服务或第三方限流暂时不可用。
+- 最近城市属于地区近似说明，不代表照片实际拍摄点被修改。
+- 精选攻略仍以演示数据和外部链接结构为主，未接入第三方官方内容 API。
+
+## 相关文档
 
 - [产品与页面指南](PRODUCT_GUIDE.md)
 - [地图接入调研](MAP_INTEGRATION_RESEARCH.md)
@@ -197,38 +328,14 @@ iOS 与 Android 需要根据目标能力配置以下权限：
 - [运行检查清单](RUN_CHECKLIST.md)
 - [打开应用说明](OPEN_APP.md)
 
-## 路线图
+## 后续方向
 
-### v0.2 地图闭环
-
-- [x] 在线开放底图、足迹点与路线
-- [x] 定位、地图选点和足迹信息卡片
-- [x] 瓦片加载失败后的备用源与预览回退
-- [ ] MBTiles 离线底图真实渲染
-- [ ] Android/iOS 高德地图专项接入
-- [ ] POI 搜索与足迹聚合
-
-### v0.3 旅行回忆
-
-- [x] 行程级预设与自定义调色盘
-- [x] 照片导入后的足迹确认流程
-- [x] 行程海报初版
-- [ ] 从代表照片自动提取回忆色
-- [ ] 更多照片拼贴与海报模板
-
-### v0.4 云端能力
-
-- [ ] 真实手机号或邮箱验证码
-- [ ] 跨设备账号与数据同步
-- [ ] 加密备份与恢复
-
-## 已知限制
-
-- 本地账号只用于当前设备的体验门禁，不等同于云端身份系统。
-- 演示验证码会直接显示在应用中，不接真实短信或邮箱服务。
-- Web 端不复用原生照片路径模型，因此暂不提供完整系统相册读取。
-- 登记离线地图文件不代表地图已经能够读取该文件。
-- 精选攻略为演示数据与外链结构，尚未接入第三方官方 API。
+- 本地备份、校验与恢复
+- 可审计的数据导出
+- MBTiles / PMTiles 离线地图真实渲染
+- iOS 与 Android 完整发布验证
+- 照片自动调色和更多海报模板
+- 可选的端到端加密跨设备同步
 
 ## 许可证
 
