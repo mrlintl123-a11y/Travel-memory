@@ -1,0 +1,153 @@
+enum DataResetFailureStage {
+  rollbackPreparation,
+  hiveBox,
+  privatePhotos,
+  temporaryFiles,
+  appCache,
+  schemaReinitialization,
+  execution,
+}
+
+extension DataResetFailureStageText on DataResetFailureStage {
+  String get label => switch (this) {
+        DataResetFailureStage.rollbackPreparation => '回滚准备',
+        DataResetFailureStage.hiveBox => '本地数据库',
+        DataResetFailureStage.privatePhotos => '私有照片',
+        DataResetFailureStage.temporaryFiles => '临时文件',
+        DataResetFailureStage.appCache => 'App 缓存',
+        DataResetFailureStage.schemaReinitialization => 'Schema 元数据',
+        DataResetFailureStage.execution => '清理任务',
+      };
+}
+
+class DataResetFailure {
+  const DataResetFailure({
+    required this.stage,
+    required this.item,
+    required this.reason,
+  });
+
+  final DataResetFailureStage stage;
+  final String item;
+  final String reason;
+}
+
+class DataResetFileSystemPreview {
+  const DataResetFileSystemPreview({
+    required this.privatePhotoCount,
+    required this.privatePhotoSizeBytes,
+    required this.temporaryEntryCount,
+    required this.cacheEntryCount,
+  });
+
+  static const empty = DataResetFileSystemPreview(
+    privatePhotoCount: 0,
+    privatePhotoSizeBytes: 0,
+    temporaryEntryCount: 0,
+    cacheEntryCount: 0,
+  );
+
+  final int privatePhotoCount;
+  final int privatePhotoSizeBytes;
+  final int temporaryEntryCount;
+  final int cacheEntryCount;
+}
+
+class DataResetFileSystemResult {
+  const DataResetFileSystemResult({
+    required this.successfulItemCount,
+    required this.failures,
+  });
+
+  static const empty = DataResetFileSystemResult(
+    successfulItemCount: 0,
+    failures: [],
+  );
+
+  final int successfulItemCount;
+  final List<DataResetFailure> failures;
+}
+
+abstract interface class DataResetFileSystemAdapter {
+  Future<DataResetFileSystemPreview> preview();
+
+  Future<DataResetFileSystemResult> clear();
+}
+
+abstract interface class DataResetStore {
+  String get name;
+
+  int get length;
+
+  Future<int> clear();
+}
+
+class DataResetPreview {
+  DataResetPreview({
+    required Map<String, int> boxEntryCounts,
+    required this.privatePhotoCount,
+    required this.privatePhotoSizeBytes,
+    required this.temporaryEntryCount,
+    required this.cacheEntryCount,
+  }) : boxEntryCounts = Map.unmodifiable(boxEntryCounts);
+
+  final Map<String, int> boxEntryCounts;
+  final int privatePhotoCount;
+  final int privatePhotoSizeBytes;
+  final int temporaryEntryCount;
+  final int cacheEntryCount;
+
+  int countForBox(String boxName) => boxEntryCounts[boxName] ?? 0;
+
+  int get totalBoxEntryCount =>
+      boxEntryCounts.values.fold(0, (total, count) => total + count);
+
+  List<String> get upcomingDeletionItems => const [
+        '行程、足迹、照片与攻略记录',
+        '设置、登录账号与维护模式数据',
+        '数据生命周期与 Schema 元数据（随后重建当前版本）',
+        'Travel Mate 私有 imported_photos 照片副本',
+        'Travel Mate 临时生成文件',
+        'Travel Mate App 缓存',
+      ];
+}
+
+class DataResetRollbackCheckpoint {
+  const DataResetRollbackCheckpoint({
+    required this.id,
+    required this.createdAt,
+    this.payload,
+  });
+
+  final String id;
+  final DateTime createdAt;
+
+  /// Opaque state owned by a future backup/restore implementation.
+  final Object? payload;
+}
+
+/// Extension point for a future pre-reset backup and rollback implementation.
+///
+/// [prepare] is called before the first destructive operation. A preparation
+/// failure aborts the reset. [rollback] is deliberately never called by the
+/// v0.35 reset flow; it defines the future restore-side contract only.
+abstract interface class DataResetRollbackHook {
+  Future<DataResetRollbackCheckpoint> prepare(DataResetPreview preview);
+
+  Future<void> rollback(DataResetRollbackCheckpoint checkpoint);
+}
+
+class DataResetResult {
+  DataResetResult({
+    required this.successfulItemCount,
+    required List<DataResetFailure> failures,
+    this.rollbackCheckpoint,
+  }) : failures = List.unmodifiable(failures);
+
+  final int successfulItemCount;
+  final List<DataResetFailure> failures;
+  final DataResetRollbackCheckpoint? rollbackCheckpoint;
+
+  bool get isSuccess => failures.isEmpty;
+  int get failedItemCount => failures.length;
+}

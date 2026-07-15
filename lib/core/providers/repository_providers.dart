@@ -7,10 +7,15 @@ import '../../data/repositories/curated_guide_repository.dart';
 import '../../data/repositories/guide_repository.dart';
 import '../../data/repositories/photo_repository.dart';
 import '../../data/repositories/trip_repository.dart';
+import '../services/data_reset_service.dart';
 import '../services/database_service.dart';
 
 final databaseServiceProvider = Provider<DatabaseService>(
   (ref) => DatabaseService.instance,
+);
+
+final dataResetServiceProvider = Provider<DataResetService>(
+  (ref) => DataResetService(),
 );
 
 final tripRepositoryProvider = Provider<TripRepository>(

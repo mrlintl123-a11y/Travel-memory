@@ -4,15 +4,23 @@ import 'package:go_router/go_router.dart';
 
 import '../../../../app/routes/route_names.dart';
 import '../../../../app/theme/app_colors.dart';
+import '../../../../core/constants/storage_keys.dart';
 import '../../../../core/providers/repository_providers.dart';
-import '../../../../core/services/database_service.dart';
+import '../../../../core/services/data_reset_service.dart';
 
 /// 设置页
-class SettingsPage extends ConsumerWidget {
+class SettingsPage extends ConsumerStatefulWidget {
   const SettingsPage({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<SettingsPage> createState() => _SettingsPageState();
+}
+
+class _SettingsPageState extends ConsumerState<SettingsPage> {
+  bool _resetting = false;
+
+  @override
+  Widget build(BuildContext context) {
     final auth = ref.watch(authRepositoryProvider);
     final session = auth.currentSession;
     return Scaffold(
@@ -54,9 +62,9 @@ class SettingsPage extends ConsumerWidget {
                 title: '云同步（待接入）',
                 subtitle: '登录后可同步行程与足迹',
                 onTap: () {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('后端服务尚未接入')),
-                  );
+                  ScaffoldMessenger.of(
+                    context,
+                  ).showSnackBar(const SnackBar(content: Text('后端服务尚未接入')));
                 },
               ),
               _Item(
@@ -90,8 +98,9 @@ class SettingsPage extends ConsumerWidget {
               _Item(
                 icon: Icons.delete_outline,
                 title: '清空所有数据',
+                subtitle: _resetting ? '正在准备数据清理…' : '预览后确认，仅清理 App 管理的数据',
                 destructive: true,
-                onTap: () => _confirmClear(context),
+                onTap: _resetting ? null : _confirmClear,
               ),
             ],
           ),
@@ -115,42 +124,169 @@ class SettingsPage extends ConsumerWidget {
     );
   }
 
-  Future<void> _confirmClear(BuildContext context) async {
-    final ok = await showDialog<bool>(
+  Future<void> _confirmClear() async {
+    setState(() => _resetting = true);
+    try {
+      final service = ref.read(dataResetServiceProvider);
+      final DataResetPreview preview;
+      try {
+        preview = await service.preview();
+      } catch (error) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('无法生成清理预览：$error')));
+        return;
+      }
+
+      if (!mounted) return;
+      final confirmed = await _showResetPreview(preview);
+      if (confirmed != true || !mounted) return;
+
+      final result = await service.reset(preview: preview);
+      if (!mounted) return;
+      await _showResetResult(result);
+
+      if (!mounted) return;
+      if (result.isSuccess &&
+          ref.read(authRepositoryProvider).currentSession == null) {
+        context.go(RouteNames.authLogin);
+      }
+    } finally {
+      if (mounted) setState(() => _resetting = false);
+    }
+  }
+
+  Future<bool?> _showResetPreview(DataResetPreview preview) {
+    return showDialog<bool>(
       context: context,
-      builder: (_) => AlertDialog(
+      builder: (dialogContext) => AlertDialog(
         title: const Text('清空所有数据？'),
-        content: const Text('所有行程、足迹、照片、攻略都将被删除，且不可恢复。'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _PreviewCount(
+                label: 'Trip',
+                value: preview.countForBox(StorageKeys.boxTrips),
+              ),
+              _PreviewCount(
+                label: 'Footprint',
+                value: preview.countForBox(StorageKeys.boxFootprints),
+              ),
+              _PreviewCount(
+                label: 'Photo',
+                value: preview.countForBox(StorageKeys.boxPhotos),
+              ),
+              _PreviewCount(
+                label: '私有照片',
+                value: preview.privatePhotoCount,
+                suffix: _formatBytes(preview.privatePhotoSizeBytes),
+              ),
+              const SizedBox(height: 16),
+              Text('即将删除', style: Theme.of(context).textTheme.titleSmall),
+              const SizedBox(height: 8),
+              for (final item in preview.upcomingDeletionItems)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: Text('• $item'),
+                ),
+              const SizedBox(height: 12),
+              Text(
+                '只会删除 Travel Mate 管理的本地目录；不会删除 macOS Photos 原图、Finder 用户文件或外部路径照片。',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ],
+          ),
+        ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(context, false),
+            onPressed: () => Navigator.pop(dialogContext, false),
             child: const Text('取消'),
           ),
           FilledButton(
             style: FilledButton.styleFrom(backgroundColor: AppColors.error),
-            onPressed: () => Navigator.pop(context, true),
+            onPressed: () => Navigator.pop(dialogContext, true),
             child: const Text('确认清空'),
           ),
         ],
       ),
     );
-    if (ok == true) {
-      final db = DatabaseService.instance;
-      await db.trips.clear();
-      await db.footprints.clear();
-      await db.photos.clear();
-      await db.guides.clear();
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('已清空')),
-        );
-      }
-    }
+  }
+
+  Future<void> _showResetResult(DataResetResult result) {
+    final title = result.isSuccess ? '数据清理完成' : '数据清理未完成';
+    return showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(title),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('成功删除 ${result.successfulItemCount} 项。'),
+              if (!result.isSuccess) ...[
+                const SizedBox(height: 12),
+                Text('失败 ${result.failedItemCount} 项：'),
+                const SizedBox(height: 8),
+                for (final failure in result.failures)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Text(
+                      '• ${failure.stage.label} / ${failure.item}\n  ${failure.reason}',
+                    ),
+                  ),
+                const Text('未显示“全部清空成功”；可处理失败原因后重新执行。'),
+              ],
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('知道了'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  String _formatBytes(int bytes) {
+    if (bytes < 1024) return '$bytes B';
+    final kib = bytes / 1024;
+    if (kib < 1024) return '${kib.toStringAsFixed(1)} KB';
+    final mib = kib / 1024;
+    if (mib < 1024) return '${mib.toStringAsFixed(1)} MB';
+    return '${(mib / 1024).toStringAsFixed(1)} GB';
   }
 
   void _showComingSoon(BuildContext context, String message) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message)),
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
+  }
+}
+
+class _PreviewCount extends StatelessWidget {
+  const _PreviewCount({required this.label, required this.value, this.suffix});
+
+  final String label;
+  final int value;
+  final String? suffix;
+
+  @override
+  Widget build(BuildContext context) {
+    final detail = suffix == null ? '$value' : '$value · $suffix';
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 4),
+      child: Row(
+        children: [
+          Expanded(child: Text(label)),
+          Text(detail),
+        ],
+      ),
     );
   }
 }

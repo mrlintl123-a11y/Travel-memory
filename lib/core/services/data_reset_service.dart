@@ -1,0 +1,181 @@
+import 'dart:math';
+
+import 'package:hive/hive.dart';
+
+import '../constants/storage_keys.dart';
+import 'data_reset_file_system.dart';
+import 'data_reset_models.dart';
+import 'migration_service.dart';
+
+export 'data_reset_models.dart';
+
+class HiveDataResetStore implements DataResetStore {
+  const HiveDataResetStore(this.name, this.box);
+
+  @override
+  final String name;
+
+  final Box<dynamic> box;
+
+  @override
+  int get length => box.length;
+
+  @override
+  Future<int> clear() => box.clear();
+}
+
+/// Coordinates the complete, app-scoped local data reset lifecycle.
+class DataResetService {
+  DataResetService({
+    Iterable<DataResetStore>? stores,
+    DataResetFileSystemAdapter? fileSystem,
+    DataResetRollbackHook? rollbackHook,
+    Future<void> Function()? schemaStateInitializer,
+  })  : _stores = List.unmodifiable(stores ?? _defaultStores()),
+        _fileSystem = fileSystem ?? const DefaultDataResetFileSystem(),
+        _rollbackHook = rollbackHook,
+        _schemaStateInitializer =
+            schemaStateInitializer ?? _reinitializeDefaultSchemaState;
+
+  final List<DataResetStore> _stores;
+  final DataResetFileSystemAdapter _fileSystem;
+  final DataResetRollbackHook? _rollbackHook;
+  final Future<void> Function() _schemaStateInitializer;
+
+  bool _resetInProgress = false;
+
+  Future<DataResetPreview> preview() async {
+    final boxEntryCounts = <String, int>{
+      for (final name in StorageKeys.managedBoxNames) name: 0,
+    };
+    for (final store in _stores) {
+      boxEntryCounts[store.name] = store.length;
+    }
+    final fileSystemPreview = await _fileSystem.preview();
+    return DataResetPreview(
+      boxEntryCounts: boxEntryCounts,
+      privatePhotoCount: fileSystemPreview.privatePhotoCount,
+      privatePhotoSizeBytes: fileSystemPreview.privatePhotoSizeBytes,
+      temporaryEntryCount: fileSystemPreview.temporaryEntryCount,
+      cacheEntryCount: fileSystemPreview.cacheEntryCount,
+    );
+  }
+
+  Future<DataResetResult> reset({required DataResetPreview preview}) async {
+    if (_resetInProgress) {
+      return DataResetResult(
+        successfulItemCount: 0,
+        failures: const [
+          DataResetFailure(
+            stage: DataResetFailureStage.execution,
+            item: 'DataResetService',
+            reason: '已有数据清理任务正在执行。',
+          ),
+        ],
+      );
+    }
+    _resetInProgress = true;
+
+    try {
+      DataResetRollbackCheckpoint? checkpoint;
+      final rollbackHook = _rollbackHook;
+      if (rollbackHook != null) {
+        try {
+          checkpoint = await rollbackHook.prepare(preview);
+        } catch (error) {
+          return DataResetResult(
+            successfulItemCount: 0,
+            failures: [
+              DataResetFailure(
+                stage: DataResetFailureStage.rollbackPreparation,
+                item: '清理前 checkpoint',
+                reason: error.toString(),
+              ),
+            ],
+          );
+        }
+      }
+
+      var successfulItemCount = 0;
+      final failures = <DataResetFailure>[];
+
+      for (final store in _stores) {
+        final before = store.length;
+        try {
+          await store.clear();
+          final remaining = store.length;
+          successfulItemCount += max(0, before - remaining);
+          if (remaining > 0) {
+            failures.add(
+              DataResetFailure(
+                stage: DataResetFailureStage.hiveBox,
+                item: store.name,
+                reason: '清理完成后仍有 $remaining 条记录。',
+              ),
+            );
+          }
+        } catch (error) {
+          successfulItemCount += max(0, before - store.length);
+          failures.add(
+            DataResetFailure(
+              stage: DataResetFailureStage.hiveBox,
+              item: store.name,
+              reason: error.toString(),
+            ),
+          );
+        }
+      }
+
+      try {
+        await _schemaStateInitializer();
+      } catch (error) {
+        failures.add(
+          DataResetFailure(
+            stage: DataResetFailureStage.schemaReinitialization,
+            item: StorageKeys.boxMetadata,
+            reason: error.toString(),
+          ),
+        );
+      }
+
+      try {
+        final fileSystemResult = await _fileSystem.clear();
+        successfulItemCount += fileSystemResult.successfulItemCount;
+        failures.addAll(fileSystemResult.failures);
+      } catch (error) {
+        failures.add(
+          DataResetFailure(
+            stage: DataResetFailureStage.execution,
+            item: 'App 管理目录',
+            reason: error.toString(),
+          ),
+        );
+      }
+
+      return DataResetResult(
+        successfulItemCount: successfulItemCount,
+        failures: failures,
+        rollbackCheckpoint: checkpoint,
+      );
+    } finally {
+      _resetInProgress = false;
+    }
+  }
+
+  static Iterable<DataResetStore> _defaultStores() sync* {
+    for (final name in StorageKeys.managedBoxNames) {
+      yield HiveDataResetStore(name, Hive.box<dynamic>(name));
+    }
+  }
+
+  static Future<void> _reinitializeDefaultSchemaState() async {
+    final result = await MigrationService(
+      metadataBox: Hive.box<dynamic>(StorageKeys.boxMetadata),
+    ).migrate();
+    if (!result.isSuccess) {
+      throw StateError(
+        result.errorDescription ?? 'Unable to reinitialize schema metadata.',
+      );
+    }
+  }
+}
