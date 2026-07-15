@@ -46,53 +46,58 @@ class PhotoRepository {
   List<Photo> getGpsPhotos() => getAll().where((p) => p.hasGps).toList();
 
   Future<Photo> create(Photo photo) async {
-    final id = photo.id.isEmpty ? _uuid.v4() : photo.id;
-    final newPhoto = Photo(
-      id: id,
-      path: photo.path,
-      lat: photo.lat,
-      lng: photo.lng,
-      takenAt: photo.takenAt,
-      width: photo.width,
-      height: photo.height,
-      source: photo.source,
-      footprintId: photo.footprintId,
-      tripId: photo.tripId,
-      note: photo.note,
-      locationSource: photo.locationSource,
-      assetId: photo.assetId,
-      sourcePath: photo.sourcePath,
-      originalFileName: photo.originalFileName,
-      fileSize: photo.fileSize,
-      sourceModifiedAt: photo.sourceModifiedAt,
-      contentHash: photo.contentHash,
-      importedAt: photo.importedAt,
-      locationName: photo.locationName,
-      locationCity: photo.locationCity,
-      locationRegion: photo.locationRegion,
-      locationCountry: photo.locationCountry,
-      locationAddress: photo.locationAddress,
-      locationCountryCode: photo.locationCountryCode,
-      locationAdministrativeArea: photo.locationAdministrativeArea,
-      locationSubAdministrativeArea: photo.locationSubAdministrativeArea,
-      locationDistrict: photo.locationDistrict,
-      nearbyCityName: photo.nearbyCityName,
-      nearbyCityDistanceKm: photo.nearbyCityDistanceKm,
-      geocodingStatus: photo.geocodingStatus,
-      geocodedAt: photo.geocodedAt,
-      geocodingProvider: photo.geocodingProvider,
-      coordinateSystem: photo.coordinateSystem,
-      timePrecision: photo.timePrecision,
-      takenYear: photo.takenYear,
-      takenMonth: photo.takenMonth,
-      takenDay: photo.takenDay,
-    );
-    await _db.photos.put(id, newPhoto.toJson());
-    return newPhoto;
+    return _db.runBusinessWrite(() async {
+      final id = photo.id.isEmpty ? _uuid.v4() : photo.id;
+      final newPhoto = Photo(
+        id: id,
+        path: photo.path,
+        storageState: photo.storageState,
+        lat: photo.lat,
+        lng: photo.lng,
+        takenAt: photo.takenAt,
+        width: photo.width,
+        height: photo.height,
+        source: photo.source,
+        footprintId: photo.footprintId,
+        tripId: photo.tripId,
+        note: photo.note,
+        locationSource: photo.locationSource,
+        assetId: photo.assetId,
+        sourcePath: photo.sourcePath,
+        originalFileName: photo.originalFileName,
+        fileSize: photo.fileSize,
+        sourceModifiedAt: photo.sourceModifiedAt,
+        contentHash: photo.contentHash,
+        importedAt: photo.importedAt,
+        locationName: photo.locationName,
+        locationCity: photo.locationCity,
+        locationRegion: photo.locationRegion,
+        locationCountry: photo.locationCountry,
+        locationAddress: photo.locationAddress,
+        locationCountryCode: photo.locationCountryCode,
+        locationAdministrativeArea: photo.locationAdministrativeArea,
+        locationSubAdministrativeArea: photo.locationSubAdministrativeArea,
+        locationDistrict: photo.locationDistrict,
+        nearbyCityName: photo.nearbyCityName,
+        nearbyCityDistanceKm: photo.nearbyCityDistanceKm,
+        geocodingStatus: photo.geocodingStatus,
+        geocodedAt: photo.geocodedAt,
+        geocodingProvider: photo.geocodingProvider,
+        coordinateSystem: photo.coordinateSystem,
+        timePrecision: photo.timePrecision,
+        takenYear: photo.takenYear,
+        takenMonth: photo.takenMonth,
+        takenDay: photo.takenDay,
+      );
+      await _db.photos.put(id, newPhoto.toJson());
+      return newPhoto;
+    });
   }
 
   Future<void> update(Photo photo) async {
-    await _db.photos.put(photo.id, photo.toJson());
+    await _db.runBusinessWrite(
+      () => _db.photos.put(photo.id, photo.toJson()),
+    );
   }
 
   /// 导入前按稳定标识查找已存在记录。不同路径但内容一致时仍会命中。
@@ -173,6 +178,10 @@ class PhotoRepository {
   }
 
   Future<void> delete(String id) async {
+    await _db.runBusinessWrite(() => _delete(id));
+  }
+
+  Future<void> _delete(String id) async {
     final photo = getById(id);
     for (final raw in _db.footprints.values) {
       final footprint = Footprint.fromJson(
@@ -199,9 +208,11 @@ class PhotoRepository {
   }
 
   Future<void> deleteMany(Iterable<String> ids) async {
-    for (final id in ids) {
-      await delete(id);
-    }
+    await _db.runBusinessWrite(() async {
+      for (final id in ids) {
+        await _delete(id);
+      }
+    });
   }
 
   String? _normalized(String? value) {

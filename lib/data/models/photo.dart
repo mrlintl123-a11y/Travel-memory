@@ -19,6 +19,15 @@ enum PhotoSource {
   localFolder,
 }
 
+/// Whether the photo has a path this installation can render.
+enum PhotoStorageState {
+  available,
+
+  /// The backup retained the record, but intentionally excluded its external
+  /// Finder/Photos path and bytes because they are outside App storage.
+  externalUnavailable,
+}
+
 /// 照片定位的来源。旧记录可能没有该字段，因此保持可空。
 enum PhotoLocationSource {
   /// 系统相册提供的定位。
@@ -50,6 +59,7 @@ class Photo {
   Photo({
     required this.id,
     required this.path,
+    PhotoStorageState? storageState,
     this.lat,
     this.lng,
     this.takenAt,
@@ -86,7 +96,11 @@ class Photo {
     this.takenYear,
     this.takenMonth,
     this.takenDay,
-  })  : nearbyCityName = locationSource == PhotoLocationSource.nearbyCity
+  })  : storageState = storageState ??
+            (path.trim().isEmpty
+                ? PhotoStorageState.externalUnavailable
+                : PhotoStorageState.available),
+        nearbyCityName = locationSource == PhotoLocationSource.nearbyCity
             ? _cleanLocationValue(nearbyCityName)
             : null,
         nearbyCityDistanceKm = locationSource == PhotoLocationSource.nearbyCity
@@ -97,6 +111,7 @@ class Photo {
 
   final String id;
   final String path;
+  final PhotoStorageState storageState;
   final double? lat;
   final double? lng;
   final DateTime? takenAt;
@@ -154,8 +169,12 @@ class Photo {
     return latitude.abs() <= 90 && longitude.abs() <= 180;
   }
 
+  bool get isExternalUnavailable =>
+      storageState == PhotoStorageState.externalUnavailable;
+
   Photo copyWith({
     String? path,
+    PhotoStorageState? storageState,
     double? lat,
     double? lng,
     DateTime? takenAt,
@@ -200,6 +219,7 @@ class Photo {
     return Photo(
       id: id,
       path: path ?? this.path,
+      storageState: storageState ?? this.storageState,
       lat: lat ?? this.lat,
       lng: lng ?? this.lng,
       takenAt: nextTakenAt,
@@ -294,6 +314,7 @@ class Photo {
     return Photo(
       id: id,
       path: path,
+      storageState: storageState,
       lat: lat,
       lng: lng,
       takenAt: captureTime.exact,
@@ -361,7 +382,8 @@ class Photo {
 
   Map<String, dynamic> toJson() => {
         'id': id,
-        'path': path,
+        'path': isExternalUnavailable && path.isEmpty ? null : path,
+        'storageState': storageState.name,
         'lat': lat,
         'lng': lng,
         'takenAt': takenAt?.toIso8601String(),
@@ -400,55 +422,69 @@ class Photo {
         'takenDay': takenDay,
       };
 
-  factory Photo.fromJson(Map<String, dynamic> json) => Photo(
-        id: json['id'] as String,
-        path: json['path'] as String,
-        lat: (json['lat'] as num?)?.toDouble(),
-        lng: (json['lng'] as num?)?.toDouble(),
-        takenAt: json['takenAt'] != null
-            ? DateTime.parse(json['takenAt'] as String)
-            : null,
-        width: json['width'] as int?,
-        height: json['height'] as int?,
-        source: PhotoSource.values.firstWhere(
-          (e) => e.name == json['source'],
-          orElse: () => PhotoSource.gallery,
-        ),
-        footprintId: json['footprintId'] as String?,
-        tripId: json['tripId'] as String?,
-        note: json['note'] as String?,
-        locationSource: _locationSourceFromJson(json['locationSource']),
-        assetId: json['assetId'] as String?,
-        sourcePath: json['sourcePath'] as String?,
-        originalFileName: json['originalFileName'] as String?,
-        fileSize: (json['fileSize'] as num?)?.toInt(),
-        sourceModifiedAt: _dateTimeFromJson(json['sourceModifiedAt']),
-        contentHash: json['contentHash'] as String?,
-        importedAt: _dateTimeFromJson(json['importedAt']),
-        locationName: json['locationName'] as String?,
-        locationCity: json['locationCity'] as String?,
-        locationRegion: json['locationRegion'] as String?,
-        locationCountry: json['locationCountry'] as String?,
-        locationAddress: json['locationAddress'] as String?,
-        locationCountryCode: json['locationCountryCode'] as String?,
-        locationAdministrativeArea:
-            json['locationAdministrativeArea'] as String?,
-        locationSubAdministrativeArea:
-            json['locationSubAdministrativeArea'] as String?,
-        locationDistrict: json['locationDistrict'] as String?,
-        nearbyCityName: json['nearbyCityName'] as String?,
-        nearbyCityDistanceKm:
-            (json['nearbyCityDistanceKm'] as num?)?.toDouble(),
-        geocodingStatus: geocodingStatusFromJson(json['geocodingStatus']),
-        geocodedAt: _dateTimeFromJson(json['geocodedAt']),
-        geocodingProvider: json['geocodingProvider'] as String?,
-        coordinateSystem:
-            coordinateReferenceSystemFromJson(json['coordinateSystem']),
-        timePrecision: timePrecisionFromJson(json['timePrecision']),
-        takenYear: (json['takenYear'] as num?)?.toInt(),
-        takenMonth: (json['takenMonth'] as num?)?.toInt(),
-        takenDay: (json['takenDay'] as num?)?.toInt(),
-      );
+  factory Photo.fromJson(Map<String, dynamic> json) {
+    final rawPath = json['path'];
+    final path = rawPath is String ? rawPath : '';
+    return Photo(
+      id: json['id'] as String,
+      path: path,
+      storageState: _storageStateFromJson(json['storageState']) ??
+          (path.trim().isEmpty
+              ? PhotoStorageState.externalUnavailable
+              : PhotoStorageState.available),
+      lat: (json['lat'] as num?)?.toDouble(),
+      lng: (json['lng'] as num?)?.toDouble(),
+      takenAt: json['takenAt'] != null
+          ? DateTime.parse(json['takenAt'] as String)
+          : null,
+      width: json['width'] as int?,
+      height: json['height'] as int?,
+      source: PhotoSource.values.firstWhere(
+        (e) => e.name == json['source'],
+        orElse: () => PhotoSource.gallery,
+      ),
+      footprintId: json['footprintId'] as String?,
+      tripId: json['tripId'] as String?,
+      note: json['note'] as String?,
+      locationSource: _locationSourceFromJson(json['locationSource']),
+      assetId: json['assetId'] as String?,
+      sourcePath: json['sourcePath'] as String?,
+      originalFileName: json['originalFileName'] as String?,
+      fileSize: (json['fileSize'] as num?)?.toInt(),
+      sourceModifiedAt: _dateTimeFromJson(json['sourceModifiedAt']),
+      contentHash: json['contentHash'] as String?,
+      importedAt: _dateTimeFromJson(json['importedAt']),
+      locationName: json['locationName'] as String?,
+      locationCity: json['locationCity'] as String?,
+      locationRegion: json['locationRegion'] as String?,
+      locationCountry: json['locationCountry'] as String?,
+      locationAddress: json['locationAddress'] as String?,
+      locationCountryCode: json['locationCountryCode'] as String?,
+      locationAdministrativeArea: json['locationAdministrativeArea'] as String?,
+      locationSubAdministrativeArea:
+          json['locationSubAdministrativeArea'] as String?,
+      locationDistrict: json['locationDistrict'] as String?,
+      nearbyCityName: json['nearbyCityName'] as String?,
+      nearbyCityDistanceKm: (json['nearbyCityDistanceKm'] as num?)?.toDouble(),
+      geocodingStatus: geocodingStatusFromJson(json['geocodingStatus']),
+      geocodedAt: _dateTimeFromJson(json['geocodedAt']),
+      geocodingProvider: json['geocodingProvider'] as String?,
+      coordinateSystem:
+          coordinateReferenceSystemFromJson(json['coordinateSystem']),
+      timePrecision: timePrecisionFromJson(json['timePrecision']),
+      takenYear: (json['takenYear'] as num?)?.toInt(),
+      takenMonth: (json['takenMonth'] as num?)?.toInt(),
+      takenDay: (json['takenDay'] as num?)?.toInt(),
+    );
+  }
+
+  static PhotoStorageState? _storageStateFromJson(Object? value) {
+    if (value is! String) return null;
+    for (final state in PhotoStorageState.values) {
+      if (state.name == value) return state;
+    }
+    return null;
+  }
 
   static PhotoLocationSource? _locationSourceFromJson(Object? value) {
     if (value is! String) return null;

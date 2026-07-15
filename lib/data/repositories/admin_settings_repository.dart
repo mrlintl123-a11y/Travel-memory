@@ -28,7 +28,9 @@ class AdminSettingsRepository {
   }
 
   Future<void> save(AdminSettings settings) {
-    return _db.admin.put(_settingsKey, settings.toJson());
+    return _db.runBusinessWrite(
+      () => _db.admin.put(_settingsKey, settings.toJson()),
+    );
   }
 
   Future<void> setCredentials({

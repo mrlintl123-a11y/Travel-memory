@@ -1,4 +1,6 @@
 import 'dart:io';
+import 'dart:convert';
+import 'dart:typed_data';
 
 import 'backup_archive_validator.dart';
 import 'backup_manifest.dart';
@@ -79,14 +81,13 @@ class BackupReader {
     }
 
     final validated = await _validator.validate(file);
-    final privatePhotos =
-        validated.privatePhotoFiles.entries
-            .map(
-              (entry) =>
-                  BackupPrivatePhoto(path: entry.key, sizeBytes: entry.value),
-            )
-            .toList()
-          ..sort((a, b) => a.path.compareTo(b.path));
+    final privatePhotos = validated.privatePhotoFiles.entries
+        .map(
+          (entry) =>
+              BackupPrivatePhoto(path: entry.key, sizeBytes: entry.value),
+        )
+        .toList()
+      ..sort((a, b) => a.path.compareTo(b.path));
 
     return BackupReadResult(
       manifest: validated.manifest,
@@ -111,20 +112,43 @@ class BackupReader {
       rawEntries.map((raw) {
         final entry = Map<String, dynamic>.from(raw as Map);
         return BackupEntry(
-          key: _freezeJson(entry['key']),
-          value: _freezeJson(entry['value']),
+          key: _decodeValue(entry['key']),
+          value: _decodeValue(entry['value']),
         );
       }),
     );
   }
 
-  Object? _freezeJson(Object? value) {
+  Object? _decodeValue(Object? value) {
     if (value is List) {
-      return List<Object?>.unmodifiable(value.map(_freezeJson));
+      return List<Object?>.unmodifiable(value.map(_decodeValue));
     }
     if (value is Map) {
+      final map = Map<Object?, Object?>.from(value);
+      final type = map['_travelMateBackupType'];
+      if (type is String) {
+        if (type == 'double' && map.length == 2 && map['value'] is String) {
+          return double.parse(map['value']! as String);
+        }
+        if (type == 'dateTime' && map.length == 2 && map['value'] is String) {
+          return DateTime.parse(map['value']! as String).toUtc();
+        }
+        if (type == 'bytes' && map.length == 2 && map['value'] is String) {
+          return Uint8List.fromList(base64Decode(map['value']! as String));
+        }
+        if (type == 'map' && map.length == 2 && map['entries'] is List) {
+          final result = <Object?, Object?>{};
+          for (final rawEntry in map['entries']! as List) {
+            final entry = Map<Object?, Object?>.from(rawEntry as Map);
+            result[_decodeValue(entry['key'])] = _decodeValue(entry['value']);
+          }
+          return Map<Object?, Object?>.unmodifiable(result);
+        }
+      }
       return Map<Object?, Object?>.unmodifiable(
-        value.map((key, item) => MapEntry(_freezeJson(key), _freezeJson(item))),
+        map.map(
+          (key, item) => MapEntry(_decodeValue(key), _decodeValue(item)),
+        ),
       );
     }
     return value;

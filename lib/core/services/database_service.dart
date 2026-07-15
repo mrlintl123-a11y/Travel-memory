@@ -1,6 +1,7 @@
 import 'package:hive_flutter/hive_flutter.dart';
 
 import '../constants/storage_keys.dart';
+import 'business_write_coordinator.dart';
 
 /// 本地数据库服务 - 基于 Hive
 /// 统一管理所有 Box 的打开/关闭
@@ -9,6 +10,10 @@ class DatabaseService {
   static final DatabaseService instance = DatabaseService._();
 
   bool _initialized = false;
+  final BusinessWriteCoordinator businessWrites = BusinessWriteCoordinator();
+
+  Future<T> runBusinessWrite<T>(Future<T> Function() operation) =>
+      businessWrites.run(operation);
 
   Future<void> init() async {
     if (_initialized) return;

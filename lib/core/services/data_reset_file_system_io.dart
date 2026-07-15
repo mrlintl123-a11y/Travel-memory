@@ -4,6 +4,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import 'data_reset_models.dart';
+import 'managed_path_safety.dart';
 
 typedef DataResetDirectoryResolver = Future<Directory?> Function();
 
@@ -67,7 +68,7 @@ class DefaultDataResetFileSystem implements DataResetFileSystemAdapter {
     for (final target in targets) {
       try {
         final root = await target.resolve();
-        final rootPath = _validatedRootPath(
+        final rootPath = ManagedPathSafety.validatedRootPath(
           root,
           requiredBaseName: target.requiredBaseName,
         );
@@ -97,7 +98,7 @@ class DefaultDataResetFileSystem implements DataResetFileSystemAdapter {
 
   Future<Directory> _privatePhotosDirectory() async {
     final support = await _applicationSupportDirectoryResolver();
-    final supportPath = _validatedRootPath(support);
+    final supportPath = ManagedPathSafety.validatedRootPath(support);
     final supportType = await FileSystemEntity.type(
       supportPath,
       followLinks: false,
@@ -109,7 +110,7 @@ class DefaultDataResetFileSystem implements DataResetFileSystemAdapter {
       );
     }
 
-    final privatePhotosPath = _validatedRootPath(
+    final privatePhotosPath = ManagedPathSafety.validatedRootPath(
       Directory(p.join(supportPath, 'imported_photos')),
       requiredBaseName: 'imported_photos',
     );
@@ -123,7 +124,7 @@ class DefaultDataResetFileSystem implements DataResetFileSystemAdapter {
   }
 
   Future<_DirectorySnapshot> _scan(Directory? root) async {
-    final rootPath = _validatedRootPath(root);
+    final rootPath = ManagedPathSafety.validatedRootPath(root);
     final rootType = await FileSystemEntity.type(rootPath, followLinks: false);
     if (rootType == FileSystemEntityType.notFound) {
       return const _DirectorySnapshot();
@@ -141,7 +142,7 @@ class DefaultDataResetFileSystem implements DataResetFileSystemAdapter {
     await for (final entity
         in Directory(rootPath).list(recursive: true, followLinks: false)) {
       final entityPath = p.normalize(entity.path);
-      _ensureWithinRoot(rootPath, entityPath);
+      ManagedPathSafety.ensureWithinRoot(rootPath, entityPath);
       final type = await FileSystemEntity.type(entityPath, followLinks: false);
       if (type == FileSystemEntityType.file) {
         fileCount++;
@@ -205,7 +206,7 @@ class DefaultDataResetFileSystem implements DataResetFileSystemAdapter {
     for (final child in children) {
       final childPath = p.normalize(child.path);
       try {
-        _ensureWithinRoot(rootPath, childPath);
+        ManagedPathSafety.ensureWithinRoot(rootPath, childPath);
         final type = await FileSystemEntity.type(childPath, followLinks: false);
         if (type == FileSystemEntityType.directory) {
           successfulItemCount += await _clearDirectoryChildren(
@@ -236,58 +237,6 @@ class DefaultDataResetFileSystem implements DataResetFileSystemAdapter {
       }
     }
     return successfulItemCount;
-  }
-
-  String _validatedRootPath(Directory? directory, {String? requiredBaseName}) {
-    final rawPath = directory?.path;
-    if (rawPath == null) {
-      throw const FileSystemException(
-        'Managed directory path cannot be null',
-      );
-    }
-    if (rawPath.trim().isEmpty) {
-      throw FileSystemException(
-        'Managed directory path cannot be empty or whitespace',
-        rawPath,
-      );
-    }
-    if (!p.isAbsolute(rawPath)) {
-      throw FileSystemException(
-        'Managed directory path must be absolute',
-        rawPath,
-      );
-    }
-    if (p.split(rawPath).any((segment) => segment == '.' || segment == '..')) {
-      throw FileSystemException(
-        'Managed directory path cannot contain . or .. segments',
-        rawPath,
-      );
-    }
-
-    final rootPath = p.normalize(rawPath);
-    final fileSystemRoot = p.normalize(p.rootPrefix(rootPath));
-    if (p.equals(rootPath, fileSystemRoot)) {
-      throw FileSystemException(
-        'Refusing to clear a filesystem root',
-        rootPath,
-      );
-    }
-    if (requiredBaseName != null && p.basename(rootPath) != requiredBaseName) {
-      throw FileSystemException(
-        'Refusing to clear an unexpected managed directory',
-        rootPath,
-      );
-    }
-    return rootPath;
-  }
-
-  void _ensureWithinRoot(String rootPath, String candidatePath) {
-    if (!p.isWithin(rootPath, candidatePath)) {
-      throw FileSystemException(
-        'Refusing to delete a path outside the managed directory',
-        candidatePath,
-      );
-    }
   }
 }
 

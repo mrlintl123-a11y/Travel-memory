@@ -56,6 +56,20 @@ class AuthRepository {
     required String displayName,
     required String password,
   }) async {
+    return _db.runBusinessWrite(
+      () => _register(
+        account: account,
+        displayName: displayName,
+        password: password,
+      ),
+    );
+  }
+
+  Future<AuthSession> _register({
+    required String account,
+    required String displayName,
+    required String password,
+  }) async {
     final normalized = _normalize(account);
     if (normalized.isEmpty) {
       throw const AuthException('请输入手机号、邮箱或用户名');
@@ -87,6 +101,15 @@ class AuthRepository {
     required String account,
     required String password,
   }) async {
+    return _db.runBusinessWrite(
+      () => _loginWithPassword(account: account, password: password),
+    );
+  }
+
+  Future<AuthSession> _loginWithPassword({
+    required String account,
+    required String password,
+  }) async {
     final user = getByAccount(account);
     if (user == null) {
       throw const AuthException('账号不存在，请先注册');
@@ -103,6 +126,10 @@ class AuthRepository {
   }
 
   Future<String> createVerificationCode(String account) async {
+    return _db.runBusinessWrite(() => _createVerificationCode(account));
+  }
+
+  Future<String> _createVerificationCode(String account) async {
     final normalized = _normalize(account);
     if (normalized.isEmpty) {
       throw const AuthException('请输入手机号、邮箱或用户名');
@@ -117,6 +144,15 @@ class AuthRepository {
   }
 
   Future<AuthSession> loginWithCode({
+    required String account,
+    required String code,
+  }) async {
+    return _db.runBusinessWrite(
+      () => _loginWithCode(account: account, code: code),
+    );
+  }
+
+  Future<AuthSession> _loginWithCode({
     required String account,
     required String code,
   }) async {
@@ -140,7 +176,8 @@ class AuthRepository {
     return _saveSession(user, 'code');
   }
 
-  Future<void> logout() => _db.auth.delete(_sessionKey);
+  Future<void> logout() =>
+      _db.runBusinessWrite(() => _db.auth.delete(_sessionKey));
 
   Future<LocalUser> _createCodeUser(String account) async {
     final salt = LocalHash.createSalt();
