@@ -9,6 +9,7 @@ import '../../data/repositories/photo_repository.dart';
 import '../../data/repositories/trip_repository.dart';
 import '../services/data_reset_service.dart';
 import '../services/database_service.dart';
+import '../services/restore_execution_service.dart';
 
 final databaseServiceProvider = Provider<DatabaseService>(
   (ref) => DatabaseService.instance,
@@ -16,6 +17,12 @@ final databaseServiceProvider = Provider<DatabaseService>(
 
 final dataResetServiceProvider = Provider<DataResetService>(
   (ref) => DataResetService(),
+);
+
+final restoreExecutionServiceProvider = Provider<RestoreExecutionService>(
+  (ref) => RestoreExecutionService(
+    businessWrites: ref.watch(databaseServiceProvider).businessWrites,
+  ),
 );
 
 final tripRepositoryProvider = Provider<TripRepository>(

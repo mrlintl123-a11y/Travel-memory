@@ -25,33 +25,46 @@ class TripRepository {
   }
 
   Future<Trip> create(Trip trip) async {
-    final id = trip.id.isEmpty ? _uuid.v4() : trip.id;
-    final newTrip = Trip(
-      id: id,
-      title: trip.title,
-      startDate: trip.startDate,
-      endDate: trip.endDate,
-      cover: trip.cover,
-      description: trip.description,
-      status: trip.status,
-      destinations: trip.destinations,
-      footprintIds: trip.footprintIds,
-      guideId: trip.guideId,
-      budget: trip.budget,
-      currency: trip.currency,
-      memoryPalette: trip.memoryPalette,
-      createdAt: DateTime.now(),
-      updatedAt: DateTime.now(),
-    );
-    await _db.trips.put(id, newTrip.toJson());
-    return newTrip;
+    return _db.runBusinessWrite(() async {
+      final id = trip.id.isEmpty ? _uuid.v4() : trip.id;
+      final newTrip = Trip(
+        id: id,
+        title: trip.title,
+        startDate: trip.startDate,
+        endDate: trip.endDate,
+        cover: trip.cover,
+        description: trip.description,
+        status: trip.status,
+        destinations: trip.destinations,
+        footprintIds: trip.footprintIds,
+        guideId: trip.guideId,
+        budget: trip.budget,
+        currency: trip.currency,
+        memoryPalette: trip.memoryPalette,
+        createdAt: DateTime.now(),
+        updatedAt: DateTime.now(),
+      );
+      await _db.trips.put(id, newTrip.toJson());
+      return newTrip;
+    });
   }
 
   Future<void> update(Trip trip) async {
-    await _db.trips.put(trip.id, trip.copyWith().toJson());
+    await _db.runBusinessWrite(
+      () => _db.trips.put(trip.id, trip.copyWith().toJson()),
+    );
   }
 
   Future<void> addFootprints(
+    String tripId,
+    Iterable<String> footprintIds,
+  ) async {
+    await _db.runBusinessWrite(
+      () => _addFootprints(tripId, footprintIds),
+    );
+  }
+
+  Future<void> _addFootprints(
     String tripId,
     Iterable<String> footprintIds,
   ) async {
@@ -86,6 +99,10 @@ class TripRepository {
   }
 
   Future<void> delete(String id) async {
+    await _db.runBusinessWrite(() => _delete(id));
+  }
+
+  Future<void> _delete(String id) async {
     final trip = getById(id);
     final relatedFootprintIds = <String>{
       if (trip != null) ...trip.footprintIds,

@@ -1,3 +1,7 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -7,6 +11,8 @@ import '../../../../app/theme/app_colors.dart';
 import '../../../../core/constants/storage_keys.dart';
 import '../../../../core/providers/repository_providers.dart';
 import '../../../../core/services/data_reset_service.dart';
+import '../../../../core/services/restore_execution_service.dart';
+import '../../../../core/services/restore_preview.dart';
 
 /// 设置页
 class SettingsPage extends ConsumerStatefulWidget {
@@ -18,6 +24,7 @@ class SettingsPage extends ConsumerStatefulWidget {
 
 class _SettingsPageState extends ConsumerState<SettingsPage> {
   bool _resetting = false;
+  bool _restoring = false;
 
   @override
   Widget build(BuildContext context) {
@@ -92,15 +99,18 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
             children: [
               _Item(
                 icon: Icons.import_export,
-                title: '导入 / 导出',
-                onTap: () => _showComingSoon(context, '本地备份与恢复将在下一版接入'),
+                title: '从本地备份恢复',
+                subtitle: _restoring
+                    ? '正在执行安全恢复…'
+                    : '校验预览后恢复，并自动创建 rollback snapshot',
+                onTap: _restoring || _resetting ? null : _selectAndRestore,
               ),
               _Item(
                 icon: Icons.delete_outline,
                 title: '清空所有数据',
                 subtitle: _resetting ? '正在准备数据清理…' : '预览后确认，仅清理 App 管理的数据',
                 destructive: true,
-                onTap: _resetting ? null : _confirmClear,
+                onTap: _resetting || _restoring ? null : _confirmClear,
               ),
             ],
           ),
@@ -118,6 +128,155 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                 onTap: () => _showComingSoon(context, '隐私政策页面将在下一版接入'),
               ),
             ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _selectAndRestore() async {
+    final selected = await openFile(
+      acceptedTypeGroups: const [
+        XTypeGroup(
+          label: 'Travel Mate Backup',
+          extensions: ['travelmate-backup'],
+        ),
+      ],
+    );
+    if (selected == null || !mounted) return;
+
+    setState(() => _restoring = true);
+    try {
+      final backupFile = File(selected.path);
+      final RestorePreview preview;
+      try {
+        preview = await const RestorePreviewService().create(backupFile);
+      } catch (error) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('备份校验失败：$error')));
+        return;
+      }
+
+      if (!mounted) return;
+      final confirmed = await _showRestorePreview(preview);
+      if (confirmed != true || !mounted) return;
+
+      unawaited(
+        showDialog<void>(
+          context: context,
+          barrierDismissible: false,
+          builder: (dialogContext) => const PopScope(
+            canPop: false,
+            child: AlertDialog(
+              content: Row(
+                children: [
+                  CircularProgressIndicator(),
+                  SizedBox(width: 20),
+                  Expanded(child: Text('正在恢复并校验数据，请勿关闭 App…')),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      final result =
+          await ref.read(restoreExecutionServiceProvider).restore(backupFile);
+      if (!mounted) return;
+      Navigator.of(context, rootNavigator: true).pop();
+      await _showRestoreResult(result);
+      if (!mounted || !result.isSuccess) return;
+
+      ref
+        ..invalidate(tripRepositoryProvider)
+        ..invalidate(footprintRepositoryProvider)
+        ..invalidate(photoRepositoryProvider)
+        ..invalidate(guideRepositoryProvider)
+        ..invalidate(authRepositoryProvider)
+        ..invalidate(adminSettingsRepositoryProvider);
+      context.go(RouteNames.splash);
+    } finally {
+      if (mounted) setState(() => _restoring = false);
+    }
+  }
+
+  Future<bool?> _showRestorePreview(RestorePreview preview) {
+    return showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('确认恢复此备份？'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _PreviewCount(label: 'Trip', value: preview.tripCount),
+              _PreviewCount(label: 'Footprint', value: preview.footprintCount),
+              _PreviewCount(label: 'Photo', value: preview.photoCount),
+              _PreviewCount(label: 'Guide', value: preview.guideCount),
+              _PreviewCount(
+                label: '私有照片',
+                value: preview.privatePhotoCount,
+                suffix: _formatBytes(preview.privatePhotoSizeBytes),
+              ),
+              const SizedBox(height: 12),
+              Text('备份时间：${preview.backupCreatedAt.toLocal()}'),
+              Text('数据 Schema：v${preview.dataSchemaVersion}'),
+              if (preview.hasWarnings) ...[
+                const SizedBox(height: 12),
+                for (final warning in preview.warnings) Text('⚠ $warning'),
+              ],
+              const SizedBox(height: 12),
+              const Text(
+                '恢复会替换行程、足迹、照片、攻略、设置和 metadata；'
+                '当前 session 与临时认证数据不会从备份导入。执行前会自动创建 rollback snapshot。',
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                '只操作 Travel Mate 的 Application Support；不会覆盖或删除 Finder / Photos 原图。',
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('确认恢复'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _showRestoreResult(RestoreExecutionResult result) {
+    return showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(result.isSuccess ? '恢复完成' : '恢复失败'),
+        content: SingleChildScrollView(
+          child: result.isSuccess
+              ? Text(
+                  '已恢复 ${result.restoredRecordCount} 条数据和 '
+                  '${result.restoredPhotoCount} 个私有照片文件。\n\n'
+                  'rollback snapshot：${result.rollbackSnapshot?.path}\n\n'
+                  '确认后将重新进入 App。',
+                )
+              : Text(
+                  '失败阶段：${result.failureStage?.label ?? '未知'}\n'
+                  '${result.errorDescription ?? '未知错误'}\n\n'
+                  '${result.rollbackAttempted ? result.rollbackSucceeded ? '已自动恢复执行前的数据。' : '自动回滚未完成，请保留现场并交由 QA 处理。' : '尚未进入破坏性步骤，原数据未被修改。'}',
+                ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('知道了'),
           ),
         ],
       ),

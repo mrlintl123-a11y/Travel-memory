@@ -26,30 +26,34 @@ class GuideRepository {
   }
 
   Future<Guide> create(Guide guide) async {
-    final id = guide.id.isEmpty ? _uuid.v4() : guide.id;
-    final newGuide = Guide(
-      id: id,
-      title: guide.title,
-      content: guide.content,
-      cover: guide.cover,
-      tags: guide.tags,
-      destination: guide.destination,
-      author: guide.author,
-      likeCount: guide.likeCount,
-      viewCount: guide.viewCount,
-      isPublic: guide.isPublic,
-      createdAt: DateTime.now(),
-      updatedAt: DateTime.now(),
-    );
-    await _db.guides.put(id, newGuide.toJson());
-    return newGuide;
+    return _db.runBusinessWrite(() async {
+      final id = guide.id.isEmpty ? _uuid.v4() : guide.id;
+      final newGuide = Guide(
+        id: id,
+        title: guide.title,
+        content: guide.content,
+        cover: guide.cover,
+        tags: guide.tags,
+        destination: guide.destination,
+        author: guide.author,
+        likeCount: guide.likeCount,
+        viewCount: guide.viewCount,
+        isPublic: guide.isPublic,
+        createdAt: DateTime.now(),
+        updatedAt: DateTime.now(),
+      );
+      await _db.guides.put(id, newGuide.toJson());
+      return newGuide;
+    });
   }
 
   Future<void> update(Guide guide) async {
-    await _db.guides.put(guide.id, guide.toJson());
+    await _db.runBusinessWrite(
+      () => _db.guides.put(guide.id, guide.toJson()),
+    );
   }
 
   Future<void> delete(String id) async {
-    await _db.guides.delete(id);
+    await _db.runBusinessWrite(() => _db.guides.delete(id));
   }
 }

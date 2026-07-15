@@ -44,49 +44,57 @@ class FootprintRepository {
   }
 
   Future<Footprint> create(Footprint fp) async {
-    final id = fp.id.isEmpty ? _uuid.v4() : fp.id;
-    final newFp = Footprint(
-      id: id,
-      name: fp.name,
-      lat: fp.lat,
-      lng: fp.lng,
-      address: fp.address,
-      placeName: fp.placeName,
-      city: fp.city,
-      region: fp.region,
-      country: fp.country,
-      countryCode: fp.countryCode,
-      administrativeArea: fp.administrativeArea,
-      subAdministrativeArea: fp.subAdministrativeArea,
-      district: fp.district,
-      nearbyCityName: fp.nearbyCityName,
-      nearbyCityDistanceKm: fp.nearbyCityDistanceKm,
-      locationSource: fp.locationSource,
-      geocodingStatus: fp.geocodingStatus,
-      geocodedAt: fp.geocodedAt,
-      geocodingProvider: fp.geocodingProvider,
-      coordinateSystem: fp.coordinateSystem,
-      type: fp.type,
-      note: fp.note,
-      photoIds: fp.photoIds,
-      rating: fp.rating,
-      visitedAt: fp.visitedAt,
-      tripId: fp.tripId,
-      createdAt: DateTime.now(),
-      timePrecision: fp.timePrecision,
-      visitedYear: fp.visitedYear,
-      visitedMonth: fp.visitedMonth,
-      visitedDay: fp.visitedDay,
-    );
-    await _db.footprints.put(id, newFp.toJson());
-    return newFp;
+    return _db.runBusinessWrite(() async {
+      final id = fp.id.isEmpty ? _uuid.v4() : fp.id;
+      final newFp = Footprint(
+        id: id,
+        name: fp.name,
+        lat: fp.lat,
+        lng: fp.lng,
+        address: fp.address,
+        placeName: fp.placeName,
+        city: fp.city,
+        region: fp.region,
+        country: fp.country,
+        countryCode: fp.countryCode,
+        administrativeArea: fp.administrativeArea,
+        subAdministrativeArea: fp.subAdministrativeArea,
+        district: fp.district,
+        nearbyCityName: fp.nearbyCityName,
+        nearbyCityDistanceKm: fp.nearbyCityDistanceKm,
+        locationSource: fp.locationSource,
+        geocodingStatus: fp.geocodingStatus,
+        geocodedAt: fp.geocodedAt,
+        geocodingProvider: fp.geocodingProvider,
+        coordinateSystem: fp.coordinateSystem,
+        type: fp.type,
+        note: fp.note,
+        photoIds: fp.photoIds,
+        rating: fp.rating,
+        visitedAt: fp.visitedAt,
+        tripId: fp.tripId,
+        createdAt: DateTime.now(),
+        timePrecision: fp.timePrecision,
+        visitedYear: fp.visitedYear,
+        visitedMonth: fp.visitedMonth,
+        visitedDay: fp.visitedDay,
+      );
+      await _db.footprints.put(id, newFp.toJson());
+      return newFp;
+    });
   }
 
   Future<void> update(Footprint fp) async {
-    await _db.footprints.put(fp.id, fp.toJson());
+    await _db.runBusinessWrite(
+      () => _db.footprints.put(fp.id, fp.toJson()),
+    );
   }
 
   Future<void> delete(String id) async {
+    await _db.runBusinessWrite(() => _delete(id));
+  }
+
+  Future<void> _delete(String id) async {
     final footprint = getById(id);
     final photoIds = footprint?.photoIds.toSet() ?? const <String>{};
 
