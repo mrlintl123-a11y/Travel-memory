@@ -22,11 +22,18 @@ class BackupValidationException implements Exception {
 class BackupValidationResult {
   const BackupValidationResult({
     required this.manifest,
-    required this.privatePhotoCount,
+    required this.dataDocuments,
+    required this.privatePhotoFiles,
   });
 
   final BackupManifest manifest;
-  final int privatePhotoCount;
+  final Map<String, Map<String, dynamic>> dataDocuments;
+  final Map<String, int> privatePhotoFiles;
+
+  int get privatePhotoCount => privatePhotoFiles.length;
+
+  int get privatePhotoSizeBytes =>
+      privatePhotoFiles.values.fold(0, (total, size) => total + size);
 }
 
 /// Validates the portable, restore-facing contract of a Travel Mate backup.
@@ -58,11 +65,17 @@ class BackupArchiveValidator {
     }
 
     final payloadEntries = <String, Uint8List>{};
+    final archivePaths = <String>{};
+    final privatePhotoFiles = <String, int>{};
     Uint8List? manifestBytes;
-    var privatePhotoCount = 0;
 
     for (final entry in archive) {
       _validateArchivePath(entry.name);
+      if (!archivePaths.add(entry.name)) {
+        throw BackupValidationException(
+          'Duplicate archive path: ${entry.name}',
+        );
+      }
       if (entry.isSymbolicLink) {
         throw BackupValidationException(
           'Symbolic links are not allowed: ${entry.name}',
@@ -91,7 +104,14 @@ class BackupArchiveValidator {
           'Unexpected file in backup: ${entry.name}',
         );
       }
-      if (entry.name.startsWith('photos/')) privatePhotoCount++;
+      if (entry.name.startsWith('photos/')) {
+        if (entry.name == 'photos/') {
+          throw const BackupValidationException(
+            'Invalid private photo path: photos/.',
+          );
+        }
+        privatePhotoFiles[entry.name] = bytes.length;
+      }
       payloadEntries[entry.name] = bytes;
     }
 
@@ -132,7 +152,8 @@ class BackupArchiveValidator {
 
     return BackupValidationResult(
       manifest: manifest,
-      privatePhotoCount: privatePhotoCount,
+      dataDocuments: Map.unmodifiable(documents),
+      privatePhotoFiles: Map.unmodifiable(privatePhotoFiles),
     );
   }
 
@@ -243,27 +264,39 @@ class BackupArchiveValidator {
   ) {
     for (final document in documents.values) {
       _visitPathFields(document, (field, value) {
-        if (_isAbsoluteFilePath(value)) {
+        if (_isAbsoluteFilePath(value) || _windowsDrivePath.hasMatch(value)) {
           throw BackupValidationException(
             'Absolute path found in portable data field $field.',
           );
         }
+        final uri = Uri.tryParse(value);
+        if (uri?.scheme == 'file') {
+          throw BackupValidationException(
+            'File URI found in portable data field $field.',
+          );
+        }
+        if (uri?.hasScheme == true) return;
+        _validatePortableRelativePath(field, value);
+        if (value.startsWith('photos/') && !payloadPaths.contains(value)) {
+          throw BackupValidationException(
+            'Portable data references a missing private file: $value',
+          );
+        }
       });
     }
+  }
 
-    final photoEntries = documents['data/photos.json']!['entries'] as List;
-    for (final raw in photoEntries) {
-      final entry = Map<String, dynamic>.from(raw as Map);
-      final value = entry['value'];
-      if (value is! Map) continue;
-      final path = value['path'];
-      if (path is String &&
-          path.startsWith('photos/') &&
-          !payloadPaths.contains(path)) {
-        throw BackupValidationException(
-          'Photo record references a missing private file: $path',
-        );
-      }
+  void _validatePortableRelativePath(String field, String value) {
+    if (value.contains('\\')) {
+      throw BackupValidationException(
+        'Unsafe path found in portable data field $field.',
+      );
+    }
+    final segments = value.split('/');
+    if (segments.any((segment) => segment == '..' || segment == '.')) {
+      throw BackupValidationException(
+        'Unsafe path found in portable data field $field.',
+      );
     }
   }
 
@@ -294,13 +327,21 @@ class BackupArchiveValidator {
 
   void _validateArchivePath(String value) {
     if (value.isEmpty ||
+        value.contains('\u0000') ||
         value.startsWith('/') ||
         value.startsWith('\\') ||
-        value.contains('\\')) {
+        value.contains('\\') ||
+        _windowsDrivePath.hasMatch(value) ||
+        p.windows.isAbsolute(value)) {
       throw BackupValidationException('Unsafe archive path: $value');
     }
     final segments = value.split('/');
-    if (segments.any((segment) => segment == '..' || segment == '.')) {
+    final pathSegments =
+        value.endsWith('/') ? segments.take(segments.length - 1) : segments;
+    if (pathSegments.isEmpty ||
+        pathSegments.any(
+          (segment) => segment.isEmpty || segment == '..' || segment == '.',
+        )) {
       throw BackupValidationException('Unsafe archive path: $value');
     }
   }
@@ -314,6 +355,8 @@ class BackupArchiveValidator {
     'cover',
     'offlinePackPath',
   };
+
+  static final RegExp _windowsDrivePath = RegExp(r'^[a-zA-Z]:');
 }
 
 /// A SHA-256 tree digest over canonical manifest fields and all payload bytes.
