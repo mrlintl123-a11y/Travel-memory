@@ -10,6 +10,13 @@ class StorageKeys {
   static const String boxSettings = 'settings_box';
   static const String boxAuth = 'auth_box';
   static const String boxAdmin = 'admin_box';
+  static const String boxMetadata = 'metadata_box';
+
+  // 全局数据生命周期元数据 Key（独立于 settings_box）
+  static const String metadataDataSchemaVersion = 'dataSchemaVersion';
+  static const String metadataBackupFormatVersion = 'backupFormatVersion';
+  static const String metadataMigrationStatus = 'migrationStatus';
+  static const String metadataLastMigration = 'lastMigration';
 
   // 设置 Key
   static const String settingFirstLaunch = 'first_launch';

@@ -21,6 +21,7 @@ class DatabaseService {
       Hive.openBox<dynamic>(StorageKeys.boxSettings),
       Hive.openBox<dynamic>(StorageKeys.boxAuth),
       Hive.openBox<dynamic>(StorageKeys.boxAdmin),
+      Hive.openBox<dynamic>(StorageKeys.boxMetadata),
     ]);
     _initialized = true;
   }
@@ -32,6 +33,7 @@ class DatabaseService {
   Box<dynamic> get settings => Hive.box<dynamic>(StorageKeys.boxSettings);
   Box<dynamic> get auth => Hive.box<dynamic>(StorageKeys.boxAuth);
   Box<dynamic> get admin => Hive.box<dynamic>(StorageKeys.boxAdmin);
+  Box<dynamic> get metadata => Hive.box<dynamic>(StorageKeys.boxMetadata);
 
   Future<void> close() async {
     await Hive.close();
