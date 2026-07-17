@@ -4,8 +4,10 @@ import 'data_reset_models.dart';
 class DefaultDataResetFileSystem implements DataResetFileSystemAdapter {
   const DefaultDataResetFileSystem({
     Object? applicationSupportDirectoryResolver,
+    Object? restoreSnapshotsDirectoryResolver,
     Object? temporaryDirectoryResolver,
     Object? cacheDirectoryResolver,
+    Object? entityDeleter,
   });
 
   @override
@@ -13,6 +15,13 @@ class DefaultDataResetFileSystem implements DataResetFileSystemAdapter {
       DataResetFileSystemPreview.empty;
 
   @override
+  Future<DataResetFileSystemResult> clearManagedFiles() async =>
+      DataResetFileSystemResult.empty;
+
+  @override
+  Future<DataResetFileSystemResult> clearRestoreSnapshots() async =>
+      DataResetFileSystemResult.empty;
+
   Future<DataResetFileSystemResult> clear() async =>
       DataResetFileSystemResult.empty;
 }

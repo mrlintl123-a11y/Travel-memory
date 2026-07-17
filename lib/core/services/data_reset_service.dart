@@ -56,6 +56,12 @@ class DataResetService {
       boxEntryCounts: boxEntryCounts,
       privatePhotoCount: fileSystemPreview.privatePhotoCount,
       privatePhotoSizeBytes: fileSystemPreview.privatePhotoSizeBytes,
+      rollbackSnapshotCount: fileSystemPreview.rollbackSnapshotCount,
+      rollbackSnapshotSizeBytes: fileSystemPreview.rollbackSnapshotSizeBytes,
+      restoreSnapshotArtifactCount:
+          fileSystemPreview.restoreSnapshotArtifactCount,
+      restoreSnapshotArtifactSizeBytes:
+          fileSystemPreview.restoreSnapshotArtifactSizeBytes,
       temporaryEntryCount: fileSystemPreview.temporaryEntryCount,
       cacheEntryCount: fileSystemPreview.cacheEntryCount,
     );
@@ -97,6 +103,8 @@ class DataResetService {
       }
 
       var successfulItemCount = 0;
+      var clearedRollbackSnapshotCount = 0;
+      var clearedRestoreSnapshotArtifactCount = 0;
       final failures = <DataResetFailure>[];
 
       for (final store in _stores) {
@@ -127,6 +135,20 @@ class DataResetService {
       }
 
       try {
+        final managedFilesResult = await _fileSystem.clearManagedFiles();
+        successfulItemCount += managedFilesResult.successfulItemCount;
+        failures.addAll(managedFilesResult.failures);
+      } catch (error) {
+        failures.add(
+          DataResetFailure(
+            stage: DataResetFailureStage.execution,
+            item: 'App 管理目录',
+            reason: error.toString(),
+          ),
+        );
+      }
+
+      try {
         await _schemaStateInitializer();
       } catch (error) {
         failures.add(
@@ -139,14 +161,18 @@ class DataResetService {
       }
 
       try {
-        final fileSystemResult = await _fileSystem.clear();
+        final fileSystemResult = await _fileSystem.clearRestoreSnapshots();
         successfulItemCount += fileSystemResult.successfulItemCount;
+        clearedRollbackSnapshotCount =
+            fileSystemResult.clearedRollbackSnapshotCount;
+        clearedRestoreSnapshotArtifactCount =
+            fileSystemResult.clearedRestoreSnapshotArtifactCount;
         failures.addAll(fileSystemResult.failures);
       } catch (error) {
         failures.add(
           DataResetFailure(
-            stage: DataResetFailureStage.execution,
-            item: 'App 管理目录',
+            stage: DataResetFailureStage.restoreSnapshots,
+            item: 'restore_snapshots',
             reason: error.toString(),
           ),
         );
@@ -155,6 +181,9 @@ class DataResetService {
       return DataResetResult(
         successfulItemCount: successfulItemCount,
         failures: failures,
+        clearedRollbackSnapshotCount: clearedRollbackSnapshotCount,
+        clearedRestoreSnapshotArtifactCount:
+            clearedRestoreSnapshotArtifactCount,
         rollbackCheckpoint: checkpoint,
       );
     } finally {

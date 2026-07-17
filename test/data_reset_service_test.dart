@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -76,6 +77,65 @@ void main() {
     ).clear();
   }
 
+  Future<DataResetFileSystemResult> clearWithSnapshotRoot(
+    Directory? snapshotRoot,
+  ) {
+    return DefaultDataResetFileSystem(
+      applicationSupportDirectoryResolver: () async => supportDirectory,
+      restoreSnapshotsDirectoryResolver: () async => snapshotRoot,
+      temporaryDirectoryResolver: () async => temporaryDirectory,
+      cacheDirectoryResolver: () async => cacheDirectory,
+    ).clear();
+  }
+
+  Future<void> expectSnapshotFileDeletionFailure({
+    required String fileName,
+    required DataResetFailureStage expectedStage,
+    required bool isArchive,
+  }) async {
+    final snapshotsDirectory = await Directory(
+      p.join(supportDirectory.path, 'restore_snapshots', 'nested'),
+    ).create(recursive: true);
+    final blockedFile = File(p.join(snapshotsDirectory.path, fileName));
+    await blockedFile.writeAsBytes([1, 2, 3, 4, 5]);
+    final failingService = DataResetService(
+      stores: [_MemoryStore(StorageKeys.boxTrips, length: 1)],
+      fileSystem: DefaultDataResetFileSystem(
+        applicationSupportDirectoryResolver: () async => supportDirectory,
+        temporaryDirectoryResolver: () async => temporaryDirectory,
+        cacheDirectoryResolver: () async => cacheDirectory,
+        entityDeleter: (FileSystemEntity entity) async {
+          if (p.equals(entity.path, blockedFile.path)) {
+            throw FileSystemException(
+              'simulated classified deletion failure',
+              entity.path,
+            );
+          }
+          await entity.delete();
+        },
+      ),
+      schemaStateInitializer: () async {},
+    );
+
+    final preview = await failingService.preview();
+    expect(preview.rollbackSnapshotCount, isArchive ? 1 : 0);
+    expect(preview.rollbackSnapshotSizeBytes, isArchive ? 5 : 0);
+    expect(preview.restoreSnapshotArtifactCount, isArchive ? 0 : 1);
+    expect(preview.restoreSnapshotArtifactSizeBytes, isArchive ? 0 : 5);
+
+    final result = await failingService.reset(preview: preview);
+
+    expect(result.isSuccess, isFalse);
+    expect(result.clearedRollbackSnapshotCount, 0);
+    expect(result.clearedRestoreSnapshotArtifactCount, 0);
+    final failure = result.failures.singleWhere(
+      (item) => item.item == blockedFile.path,
+    );
+    expect(failure.stage, expectedStage);
+    expect(failure.reason, contains('simulated classified deletion failure'));
+    expect(await blockedFile.exists(), isTrue);
+  }
+
   test(
     'empty database previews and resets without damaging schema state',
     () async {
@@ -86,6 +146,10 @@ void main() {
       expect(preview.countForBox(StorageKeys.boxPhotos), 0);
       expect(preview.privatePhotoCount, 0);
       expect(preview.privatePhotoSizeBytes, 0);
+      expect(preview.rollbackSnapshotCount, 0);
+      expect(preview.rollbackSnapshotSizeBytes, 0);
+      expect(preview.restoreSnapshotArtifactCount, 0);
+      expect(preview.restoreSnapshotArtifactSizeBytes, 0);
 
       final result = await service.reset(preview: preview);
 
@@ -136,6 +200,17 @@ void main() {
         p.join(cacheDirectory.path, 'network-image.cache'),
       );
       await cacheFile.writeAsBytes([8, 9, 10]);
+      final snapshotsDirectory = await Directory(
+        p.join(supportDirectory.path, 'restore_snapshots'),
+      ).create(recursive: true);
+      final firstSnapshot = File(
+        p.join(snapshotsDirectory.path, 'rollback-1.travelmate-backup'),
+      );
+      final secondSnapshot = File(
+        p.join(snapshotsDirectory.path, 'rollback-2.travelmate-backup'),
+      );
+      await firstSnapshot.writeAsBytes([11, 12, 13, 14]);
+      await secondSnapshot.writeAsBytes([15, 16, 17]);
 
       final preview = await service.preview();
 
@@ -146,6 +221,10 @@ void main() {
       expect(preview.privatePhotoSizeBytes, 5);
       expect(preview.temporaryEntryCount, 1);
       expect(preview.cacheEntryCount, 1);
+      expect(preview.rollbackSnapshotCount, 2);
+      expect(preview.rollbackSnapshotSizeBytes, 7);
+      expect(preview.restoreSnapshotArtifactCount, 0);
+      expect(preview.restoreSnapshotArtifactSizeBytes, 0);
 
       final result = await service.reset(preview: preview);
 
@@ -158,6 +237,11 @@ void main() {
       expect(await privatePhoto.exists(), isFalse);
       expect(await temporaryFile.exists(), isFalse);
       expect(await cacheFile.exists(), isFalse);
+      expect(await firstSnapshot.exists(), isFalse);
+      expect(await secondSnapshot.exists(), isFalse);
+      expect(await snapshotsDirectory.list().isEmpty, isTrue);
+      expect(result.clearedRollbackSnapshotCount, 2);
+      expect(result.clearedRestoreSnapshotArtifactCount, 0);
       expect(
         boxes[StorageKeys.boxMetadata]!.get(
           StorageKeys.metadataMigrationStatus,
@@ -166,6 +250,51 @@ void main() {
       );
     },
   );
+
+  test('mixed restore_snapshots counts only backup archives as snapshots',
+      () async {
+    final snapshotsDirectory = await Directory(
+      p.join(supportDirectory.path, 'restore_snapshots'),
+    ).create(recursive: true);
+    final nestedDirectory = await Directory(
+      p.join(snapshotsDirectory.path, 'nested', 'deeper'),
+    ).create(recursive: true);
+    final firstArchive = File(
+      p.join(snapshotsDirectory.path, 'rollback-1.travelmate-backup'),
+    );
+    final secondArchive = File(
+      p.join(nestedDirectory.path, 'rollback-2.travelmate-backup'),
+    );
+    final partial = File(
+      p.join(snapshotsDirectory.path, 'rollback.travelmate-backup.partial'),
+    );
+    final sidecar = File(p.join(nestedDirectory.path, 'metadata.json'));
+    final temporary = File(p.join(nestedDirectory.path, 'cleanup.tmp'));
+    await firstArchive.writeAsBytes([1, 2, 3, 4]);
+    await secondArchive.writeAsBytes([5, 6, 7]);
+    await partial.writeAsBytes([8, 9, 10, 11, 12]);
+    await sidecar.writeAsBytes([13, 14]);
+    await temporary.writeAsBytes([15, 16, 17, 18, 19, 20]);
+
+    final preview = await service.preview();
+
+    expect(preview.rollbackSnapshotCount, 2);
+    expect(preview.rollbackSnapshotSizeBytes, 7);
+    expect(preview.restoreSnapshotArtifactCount, 3);
+    expect(preview.restoreSnapshotArtifactSizeBytes, 13);
+
+    final result = await service.reset(preview: preview);
+
+    expect(result.isSuccess, isTrue);
+    expect(result.clearedRollbackSnapshotCount, 2);
+    expect(result.clearedRestoreSnapshotArtifactCount, 3);
+    expect(await firstArchive.exists(), isFalse);
+    expect(await secondArchive.exists(), isFalse);
+    expect(await partial.exists(), isFalse);
+    expect(await sidecar.exists(), isFalse);
+    expect(await temporary.exists(), isFalse);
+    expect(await snapshotsDirectory.list().isEmpty, isTrue);
+  });
 
   test(
     'private imported photos are deleted but external photo paths are not',
@@ -198,6 +327,34 @@ void main() {
       expect(await externalPhoto.readAsBytes(), [2, 2, 2]);
     },
   );
+
+  test('user-exported backup survives reset with unchanged SHA-256', () async {
+    final exportedBackup = File(
+      p.join(externalDirectory.path, 'manual-export.travelmate-backup'),
+    );
+    final exportedBytes = List<int>.generate(128, (index) => index);
+    await exportedBackup.writeAsBytes(exportedBytes);
+    final hashBefore = sha256.convert(exportedBytes).toString();
+
+    final snapshotsDirectory = await Directory(
+      p.join(supportDirectory.path, 'restore_snapshots'),
+    ).create(recursive: true);
+    final internalSnapshot = File(
+      p.join(snapshotsDirectory.path, 'internal.travelmate-backup'),
+    );
+    await internalSnapshot.writeAsBytes([9, 8, 7]);
+
+    final result = await service.reset(preview: await service.preview());
+
+    expect(result.isSuccess, isTrue);
+    expect(await internalSnapshot.exists(), isFalse);
+    expect(await exportedBackup.exists(), isTrue);
+    expect(await exportedBackup.readAsBytes(), exportedBytes);
+    expect(
+      sha256.convert(await exportedBackup.readAsBytes()).toString(),
+      hashBefore,
+    );
+  });
 
   test('filesystem roots are rejected instead of being traversed', () async {
     final externalFile = File(p.join(externalDirectory.path, 'keep.txt'));
@@ -296,7 +453,119 @@ void main() {
       (item) => item.stage == DataResetFailureStage.privatePhotos,
     );
     expect(failure.reason, contains('filesystem root'));
+    expect(
+      result.failures.any(
+        (item) => item.stage == DataResetFailureStage.restoreSnapshots,
+      ),
+      isTrue,
+    );
     expect(await sentinel.exists(), isTrue);
+  });
+
+  test('null restore snapshots path is rejected', () async {
+    final result = await clearWithSnapshotRoot(null);
+
+    final failure = result.failures.singleWhere(
+      (item) => item.stage == DataResetFailureStage.restoreSnapshots,
+    );
+    expect(failure.reason, contains('cannot be null'));
+  });
+
+  test('empty restore snapshots path is rejected', () async {
+    final result = await clearWithSnapshotRoot(Directory(''));
+
+    final failure = result.failures.singleWhere(
+      (item) => item.stage == DataResetFailureStage.restoreSnapshots,
+    );
+    expect(failure.reason, contains('cannot be empty or whitespace'));
+  });
+
+  test('relative restore snapshots path is rejected', () async {
+    final result = await clearWithSnapshotRoot(
+      Directory('restore_snapshots'),
+    );
+
+    final failure = result.failures.singleWhere(
+      (item) => item.stage == DataResetFailureStage.restoreSnapshots,
+    );
+    expect(failure.reason, contains('must be absolute'));
+  });
+
+  test('restore snapshots path containing dot-dot is rejected', () async {
+    final traversalPath = [
+      supportDirectory.path,
+      'nested',
+      '..',
+      'restore_snapshots',
+    ].join(p.separator);
+
+    final result = await clearWithSnapshotRoot(Directory(traversalPath));
+
+    final failure = result.failures.singleWhere(
+      (item) => item.stage == DataResetFailureStage.restoreSnapshots,
+    );
+    expect(failure.reason, contains('cannot contain . or .. segments'));
+  });
+
+  test('filesystem root cannot be used as restore snapshots path', () async {
+    final result = await clearWithSnapshotRoot(
+      Directory(p.rootPrefix(root.absolute.path)),
+    );
+
+    final failure = result.failures.singleWhere(
+      (item) => item.stage == DataResetFailureStage.restoreSnapshots,
+    );
+    expect(failure.reason, contains('filesystem root'));
+  });
+
+  test('unexpected or external restore snapshots path is rejected', () async {
+    final unexpected = await Directory(
+      p.join(supportDirectory.path, 'rollback_archives'),
+    ).create(recursive: true);
+    var result = await clearWithSnapshotRoot(unexpected);
+    var failure = result.failures.singleWhere(
+      (item) => item.stage == DataResetFailureStage.restoreSnapshots,
+    );
+    expect(failure.reason, contains('unexpected managed directory'));
+
+    final externalSnapshots = await Directory(
+      p.join(externalDirectory.path, 'restore_snapshots'),
+    ).create(recursive: true);
+    final sentinel = File(p.join(externalSnapshots.path, 'sentinel.txt'));
+    await sentinel.writeAsString('keep-external');
+
+    result = await clearWithSnapshotRoot(externalSnapshots);
+    failure = result.failures.singleWhere(
+      (item) => item.stage == DataResetFailureStage.restoreSnapshots,
+    );
+    expect(failure.reason, contains('outside the managed directory'));
+    expect(await sentinel.readAsString(), 'keep-external');
+  });
+
+  test('restore snapshots symlink escape is rejected without traversal',
+      () async {
+    final externalSnapshots = await Directory(
+      p.join(externalDirectory.path, 'outside-snapshots'),
+    ).create(recursive: true);
+    final sentinel = File(p.join(externalSnapshots.path, 'sentinel.txt'));
+    await sentinel.writeAsString('keep-external');
+    final snapshotsLink = Link(
+      p.join(supportDirectory.path, 'restore_snapshots'),
+    );
+    await snapshotsLink.create(externalSnapshots.path);
+
+    final result = await DefaultDataResetFileSystem(
+      applicationSupportDirectoryResolver: () async => supportDirectory,
+      temporaryDirectoryResolver: () async => temporaryDirectory,
+      cacheDirectoryResolver: () async => cacheDirectory,
+    ).clear();
+
+    final failure = result.failures.singleWhere(
+      (item) => item.stage == DataResetFailureStage.restoreSnapshots,
+    );
+    expect(failure.reason, contains('symbolic link'));
+    expect(await snapshotsLink.exists(), isTrue);
+    expect(await sentinel.readAsString(), 'keep-external');
   });
 
   test('repeated reset is idempotent', () async {
@@ -306,14 +575,27 @@ void main() {
     ).create(recursive: true);
     final privatePhoto = File(p.join(privateDirectory.path, 'once.jpg'));
     await privatePhoto.writeAsBytes([4, 5, 6]);
+    final snapshotsDirectory = await Directory(
+      p.join(supportDirectory.path, 'restore_snapshots'),
+    ).create(recursive: true);
+    final snapshot = File(
+      p.join(snapshotsDirectory.path, 'once.travelmate-backup'),
+    );
+    await snapshot.writeAsBytes([7, 8, 9]);
 
     final first = await service.reset(preview: await service.preview());
-    final second = await service.reset(preview: await service.preview());
+    final secondPreview = await service.preview();
+    final second = await service.reset(preview: secondPreview);
 
     expect(first.isSuccess, isTrue);
     expect(second.isSuccess, isTrue);
+    expect(first.clearedRollbackSnapshotCount, 1);
+    expect(secondPreview.rollbackSnapshotCount, 0);
+    expect(second.clearedRollbackSnapshotCount, 0);
     expect(boxes[StorageKeys.boxTrips], hasLength(0));
     expect(await privatePhoto.exists(), isFalse);
+    expect(await snapshot.exists(), isFalse);
+    expect(await snapshotsDirectory.list().isEmpty, isTrue);
     expect(
       boxes[StorageKeys.boxMetadata]!.get(
         StorageKeys.metadataDataSchemaVersion,
@@ -375,6 +657,22 @@ void main() {
       expect(store.length, 1);
     },
   );
+
+  test('reset stage order keeps restore snapshots last', () async {
+    final events = <String>[];
+    final orderedService = DataResetService(
+      stores: [_RecordingStore(events)],
+      fileSystem: _RecordingFileSystem(events),
+      schemaStateInitializer: () async => events.add('schema'),
+    );
+
+    final result = await orderedService.reset(
+      preview: await orderedService.preview(),
+    );
+
+    expect(result.isSuccess, isTrue);
+    expect(events, ['hive', 'managed-files', 'schema', 'restore-snapshots']);
+  });
 
   test(
     'BackupService remains usable after reset rebuilds schema metadata',
@@ -444,6 +742,172 @@ void main() {
     expect(find.textContaining('simulated clear failure'), findsOneWidget);
     expect(find.textContaining('未显示“全部清空成功”'), findsOneWidget);
   });
+
+  test(
+    'snapshot deletion failure clears other data and reports partial result',
+    () async {
+      final snapshotsDirectory = await Directory(
+        p.join(supportDirectory.path, 'restore_snapshots'),
+      ).create(recursive: true);
+      final snapshot = File(
+        p.join(snapshotsDirectory.path, 'blocked.travelmate-backup'),
+      );
+      await snapshot.writeAsBytes([1, 2, 3, 4]);
+      final privatePhoto = await File(
+        p.join(supportDirectory.path, 'imported_photos', 'private.jpg'),
+      ).create(recursive: true);
+      await privatePhoto.writeAsBytes([5]);
+      final temporaryFile = File(p.join(temporaryDirectory.path, 'temp.txt'));
+      await temporaryFile.writeAsBytes([6]);
+      final cacheFile = File(p.join(cacheDirectory.path, 'cache.txt'));
+      await cacheFile.writeAsBytes([7]);
+      final store = _MemoryStore(StorageKeys.boxTrips, length: 1);
+      var blockSnapshotDeletion = false;
+      final failingService = DataResetService(
+        stores: [store],
+        fileSystem: DefaultDataResetFileSystem(
+          applicationSupportDirectoryResolver: () async => supportDirectory,
+          restoreSnapshotsDirectoryResolver: () async {
+            if (blockSnapshotDeletion) {
+              throw FileSystemException(
+                'simulated snapshot deletion block',
+                snapshotsDirectory.path,
+              );
+            }
+            return snapshotsDirectory;
+          },
+          temporaryDirectoryResolver: () async => temporaryDirectory,
+          cacheDirectoryResolver: () async => cacheDirectory,
+        ),
+        schemaStateInitializer: () async {},
+      );
+
+      final preview = await failingService.preview();
+      expect(preview.rollbackSnapshotCount, 1);
+      expect(preview.rollbackSnapshotSizeBytes, 4);
+      blockSnapshotDeletion = true;
+
+      final result = await failingService.reset(preview: preview);
+
+      expect(result.isSuccess, isFalse);
+      expect(result.clearedRollbackSnapshotCount, 0);
+      final failure = result.failures.singleWhere(
+        (item) => item.stage == DataResetFailureStage.restoreSnapshots,
+      );
+      expect(failure.reason, contains('simulated snapshot deletion block'));
+      expect(store.length, 0);
+      expect(await privatePhoto.exists(), isFalse);
+      expect(await temporaryFile.exists(), isFalse);
+      expect(await cacheFile.exists(), isFalse);
+      expect(await snapshot.exists(), isTrue);
+    },
+  );
+
+  test('archive deletion failure is classified as rollback archive', () async {
+    await expectSnapshotFileDeletionFailure(
+      fileName: 'blocked.travelmate-backup',
+      expectedStage: DataResetFailureStage.restoreSnapshots,
+      isArchive: true,
+    );
+  });
+
+  test('partial deletion failure is classified as cleanup artifact', () async {
+    await expectSnapshotFileDeletionFailure(
+      fileName: 'blocked.travelmate-backup.partial',
+      expectedStage: DataResetFailureStage.restoreSnapshotArtifacts,
+      isArchive: false,
+    );
+  });
+
+  test('sidecar deletion failure is classified as cleanup artifact', () async {
+    await expectSnapshotFileDeletionFailure(
+      fileName: 'metadata.json',
+      expectedStage: DataResetFailureStage.restoreSnapshotArtifacts,
+      isArchive: false,
+    );
+  });
+
+  testWidgets('Settings shows snapshot preview and cleanup failure', (
+    tester,
+  ) async {
+    final failingService = DataResetService(
+      stores: [_MemoryStore(StorageKeys.boxTrips, length: 1)],
+      fileSystem: const _SnapshotFailureFileSystem(),
+      schemaStateInitializer: () async {},
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          authRepositoryProvider.overrideWithValue(
+            AuthRepository(DatabaseService.instance),
+          ),
+          dataResetServiceProvider.overrideWithValue(failingService),
+        ],
+        child: const MaterialApp(home: SettingsPage()),
+      ),
+    );
+
+    final resetAction = find.text('清空所有数据');
+    await tester.ensureVisible(resetAction);
+    await tester.pumpAndSettle();
+    await tester.tap(resetAction);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Rollback snapshot'), findsOneWidget);
+    expect(find.textContaining('4 B'), findsOneWidget);
+    await tester.tap(find.text('确认清空'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('数据清理未完成'), findsOneWidget);
+    expect(find.text('数据清理完成'), findsNothing);
+    expect(
+      find.textContaining('simulated snapshot deletion block'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('已清理 rollback snapshot 0 份'), findsOneWidget);
+  });
+
+  testWidgets('Settings reports cleanup artifact failure as incomplete', (
+    tester,
+  ) async {
+    final failingService = DataResetService(
+      stores: [_MemoryStore(StorageKeys.boxTrips, length: 1)],
+      fileSystem: const _ArtifactFailureFileSystem(),
+      schemaStateInitializer: () async {},
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          authRepositoryProvider.overrideWithValue(
+            AuthRepository(DatabaseService.instance),
+          ),
+          dataResetServiceProvider.overrideWithValue(failingService),
+        ],
+        child: const MaterialApp(home: SettingsPage()),
+      ),
+    );
+
+    final resetAction = find.text('清空所有数据');
+    await tester.ensureVisible(resetAction);
+    await tester.pumpAndSettle();
+    await tester.tap(resetAction);
+    await tester.pumpAndSettle();
+
+    expect(find.text('关联清理文件'), findsOneWidget);
+    expect(find.textContaining('5 B'), findsOneWidget);
+    await tester.tap(find.text('确认清空'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('数据清理未完成'), findsOneWidget);
+    expect(find.text('数据清理完成'), findsNothing);
+    expect(
+      find.textContaining('simulated partial deletion block'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('已清理关联临时文件 0 个'), findsOneWidget);
+  });
 }
 
 Future<void> _initializeSchema(Box<dynamic> metadata) async {
@@ -470,6 +934,49 @@ class _MemoryStore implements DataResetStore {
   }
 }
 
+class _RecordingStore implements DataResetStore {
+  _RecordingStore(this.events);
+
+  final List<String> events;
+  int _length = 1;
+
+  @override
+  String get name => StorageKeys.boxTrips;
+
+  @override
+  int get length => _length;
+
+  @override
+  Future<int> clear() async {
+    events.add('hive');
+    final removed = _length;
+    _length = 0;
+    return removed;
+  }
+}
+
+class _RecordingFileSystem implements DataResetFileSystemAdapter {
+  const _RecordingFileSystem(this.events);
+
+  final List<String> events;
+
+  @override
+  Future<DataResetFileSystemPreview> preview() async =>
+      DataResetFileSystemPreview.empty;
+
+  @override
+  Future<DataResetFileSystemResult> clearManagedFiles() async {
+    events.add('managed-files');
+    return DataResetFileSystemResult.empty;
+  }
+
+  @override
+  Future<DataResetFileSystemResult> clearRestoreSnapshots() async {
+    events.add('restore-snapshots');
+    return DataResetFileSystemResult.empty;
+  }
+}
+
 class _FailOnceStore extends _MemoryStore {
   _FailOnceStore(super.name, {required super.length});
 
@@ -493,8 +1000,80 @@ class _EmptyFileSystem implements DataResetFileSystemAdapter {
       DataResetFileSystemPreview.empty;
 
   @override
-  Future<DataResetFileSystemResult> clear() async =>
+  Future<DataResetFileSystemResult> clearManagedFiles() async =>
       DataResetFileSystemResult.empty;
+
+  @override
+  Future<DataResetFileSystemResult> clearRestoreSnapshots() async =>
+      DataResetFileSystemResult.empty;
+}
+
+class _SnapshotFailureFileSystem implements DataResetFileSystemAdapter {
+  const _SnapshotFailureFileSystem();
+
+  @override
+  Future<DataResetFileSystemPreview> preview() async =>
+      const DataResetFileSystemPreview(
+        privatePhotoCount: 0,
+        privatePhotoSizeBytes: 0,
+        rollbackSnapshotCount: 1,
+        rollbackSnapshotSizeBytes: 4,
+        restoreSnapshotArtifactCount: 0,
+        restoreSnapshotArtifactSizeBytes: 0,
+        temporaryEntryCount: 0,
+        cacheEntryCount: 0,
+      );
+
+  @override
+  Future<DataResetFileSystemResult> clearManagedFiles() async =>
+      DataResetFileSystemResult.empty;
+
+  @override
+  Future<DataResetFileSystemResult> clearRestoreSnapshots() async =>
+      const DataResetFileSystemResult(
+        successfulItemCount: 0,
+        failures: [
+          DataResetFailure(
+            stage: DataResetFailureStage.restoreSnapshots,
+            item: 'restore_snapshots',
+            reason: 'simulated snapshot deletion block',
+          ),
+        ],
+      );
+}
+
+class _ArtifactFailureFileSystem implements DataResetFileSystemAdapter {
+  const _ArtifactFailureFileSystem();
+
+  @override
+  Future<DataResetFileSystemPreview> preview() async =>
+      const DataResetFileSystemPreview(
+        privatePhotoCount: 0,
+        privatePhotoSizeBytes: 0,
+        rollbackSnapshotCount: 0,
+        rollbackSnapshotSizeBytes: 0,
+        restoreSnapshotArtifactCount: 1,
+        restoreSnapshotArtifactSizeBytes: 5,
+        temporaryEntryCount: 0,
+        cacheEntryCount: 0,
+      );
+
+  @override
+  Future<DataResetFileSystemResult> clearManagedFiles() async =>
+      DataResetFileSystemResult.empty;
+
+  @override
+  Future<DataResetFileSystemResult> clearRestoreSnapshots() async =>
+      const DataResetFileSystemResult(
+        successfulItemCount: 0,
+        failures: [
+          DataResetFailure(
+            stage: DataResetFailureStage.restoreSnapshotArtifacts,
+            item: 'rollback.travelmate-backup.partial',
+            reason: 'simulated partial deletion block',
+          ),
+        ],
+      );
 }
 
 class _FailingRollbackHook implements DataResetRollbackHook {

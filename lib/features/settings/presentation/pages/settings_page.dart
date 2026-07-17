@@ -343,6 +343,18 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                 value: preview.privatePhotoCount,
                 suffix: _formatBytes(preview.privatePhotoSizeBytes),
               ),
+              _PreviewCount(
+                label: 'Rollback snapshot',
+                value: preview.rollbackSnapshotCount,
+                suffix: _formatBytes(preview.rollbackSnapshotSizeBytes),
+              ),
+              _PreviewCount(
+                label: '关联清理文件',
+                value: preview.restoreSnapshotArtifactCount,
+                suffix: _formatBytes(
+                  preview.restoreSnapshotArtifactSizeBytes,
+                ),
+              ),
               const SizedBox(height: 16),
               Text('即将删除', style: Theme.of(context).textTheme.titleSmall),
               const SizedBox(height: 8),
@@ -386,6 +398,14 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text('成功删除 ${result.successfulItemCount} 项。'),
+              Text(
+                '已清理 rollback snapshot '
+                '${result.clearedRollbackSnapshotCount} 份。',
+              ),
+              Text(
+                '已清理关联临时文件 '
+                '${result.clearedRestoreSnapshotArtifactCount} 个。',
+              ),
               if (!result.isSuccess) ...[
                 const SizedBox(height: 12),
                 Text('失败 ${result.failedItemCount} 项：'),
