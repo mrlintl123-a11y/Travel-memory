@@ -391,6 +391,9 @@ class FootprintPhotoPreview extends StatelessWidget {
   Widget build(BuildContext context) {
     final path = photo?.path;
     final url = path != null && path.startsWith('http') ? path : null;
+    final isExternalUnavailable = photo?.isExternalUnavailable ?? false;
+    final hasImageSource = path != null && path.trim().isNotEmpty;
+    final canOpenViewer = photo != null && !isExternalUnavailable;
     final radius = BorderRadius.circular(14);
 
     final previewContent = Stack(
@@ -398,12 +401,13 @@ class FootprintPhotoPreview extends StatelessWidget {
       children: [
         ColoredBox(
           color: Theme.of(context).colorScheme.surfaceContainerHighest,
-          child: path != null && path.isNotEmpty
+          child: hasImageSource || isExternalUnavailable
               ? Padding(
                   padding: const EdgeInsets.all(8),
                   child: TravelImage(
                     filePath: path,
                     url: url,
+                    externalPhotoUnavailable: isExternalUnavailable,
                     width: double.infinity,
                     height: double.infinity,
                     fit: BoxFit.contain,
@@ -420,7 +424,7 @@ class FootprintPhotoPreview extends StatelessWidget {
             label: '照片足迹',
           ),
         ),
-        if (photo != null)
+        if (canOpenViewer)
           const Positioned(
             right: 12,
             top: 12,
@@ -442,7 +446,7 @@ class FootprintPhotoPreview extends StatelessWidget {
           color: Colors.transparent,
           clipBehavior: Clip.antiAlias,
           borderRadius: radius,
-          child: photo == null
+          child: !canOpenViewer
               ? previewContent
               : Semantics(
                   button: true,
@@ -530,6 +534,7 @@ class _FootprintPhotoViewer extends StatelessWidget {
                     child: TravelImage(
                       filePath: path,
                       url: url,
+                      externalPhotoUnavailable: photo.isExternalUnavailable,
                       width: double.infinity,
                       height: double.infinity,
                       fit: BoxFit.contain,

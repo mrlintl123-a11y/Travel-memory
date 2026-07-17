@@ -369,6 +369,7 @@ class _DraftPhotoCard extends StatelessWidget {
                 TravelImage(
                   filePath: photo.path,
                   url: photo.path.startsWith('http') ? photo.path : null,
+                  externalPhotoUnavailable: photo.isExternalUnavailable,
                   width: 92,
                   height: 92,
                   borderRadius: BorderRadius.circular(8),

@@ -46,6 +46,22 @@ void main() {
 
     expect(widget, same(fallback));
   });
+
+  test('uses fallback before decoding bytes with an invalid JPEG header',
+      () async {
+    final file = File('${tempDir.path}/invalid.jpg');
+    await file.writeAsBytes(const [0, 1, 2, 3, 4, 5]);
+    const fallback = SizedBox(key: Key('invalid-header-fallback'));
+
+    final widget = buildLocalImage(
+      path: file.path,
+      fallback: fallback,
+      width: 40,
+      height: 40,
+    );
+
+    expect(widget, same(fallback));
+  });
 }
 
 Uint8List _jpegBytes() {
