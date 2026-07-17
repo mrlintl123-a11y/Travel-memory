@@ -35,9 +35,6 @@ class AppConstants {
   /// 圆形头像默认大小
   static const double avatarSize = 40.0;
 
-  /// 默认照片占位图
-  static const String placeholderImage = 'assets/images/placeholder.png';
-
   /// 是否配置了高德 Key
   static bool get hasAmapKey => amapKey.isNotEmpty;
 }

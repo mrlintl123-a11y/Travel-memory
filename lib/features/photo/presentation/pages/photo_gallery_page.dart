@@ -248,6 +248,7 @@ class _PhotoTile extends StatelessWidget {
             child: TravelImage(
               filePath: photo.path,
               url: photo.path.startsWith('http') ? photo.path : null,
+              externalPhotoUnavailable: photo.isExternalUnavailable,
               fit: BoxFit.cover,
             ),
           ),

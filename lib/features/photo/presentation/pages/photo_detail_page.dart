@@ -531,6 +531,7 @@ class _PhotoDetailPageState extends ConsumerState<PhotoDetailPage> {
           TravelImage(
             filePath: photo.path,
             url: photo.path.startsWith('http') ? photo.path : null,
+            externalPhotoUnavailable: photo.isExternalUnavailable,
             height: 360,
             fit: BoxFit.contain,
             borderRadius: BorderRadius.circular(12),

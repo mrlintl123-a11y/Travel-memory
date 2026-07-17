@@ -290,6 +290,7 @@ class _DuplicatePhotoRow extends StatelessWidget {
       children: [
         TravelImage(
           filePath: photo.path,
+          externalPhotoUnavailable: photo.isExternalUnavailable,
           width: 72,
           height: 72,
           borderRadius: BorderRadius.circular(8),
