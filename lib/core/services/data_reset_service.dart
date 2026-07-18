@@ -3,8 +3,10 @@ import 'dart:math';
 import 'package:hive/hive.dart';
 
 import '../constants/storage_keys.dart';
+import 'business_write_coordinator.dart';
 import 'data_reset_file_system.dart';
 import 'data_reset_models.dart';
+import 'database_service.dart';
 import 'migration_service.dart';
 
 export 'data_reset_models.dart';
@@ -30,16 +32,20 @@ class DataResetService {
     Iterable<DataResetStore>? stores,
     DataResetFileSystemAdapter? fileSystem,
     DataResetRollbackHook? rollbackHook,
+    BusinessWriteCoordinator? businessWrites,
     Future<void> Function()? schemaStateInitializer,
   })  : _stores = List.unmodifiable(stores ?? _defaultStores()),
         _fileSystem = fileSystem ?? const DefaultDataResetFileSystem(),
         _rollbackHook = rollbackHook,
+        _businessWrites =
+            businessWrites ?? DatabaseService.instance.businessWrites,
         _schemaStateInitializer =
             schemaStateInitializer ?? _reinitializeDefaultSchemaState;
 
   final List<DataResetStore> _stores;
   final DataResetFileSystemAdapter _fileSystem;
   final DataResetRollbackHook? _rollbackHook;
+  final BusinessWriteCoordinator _businessWrites;
   final Future<void> Function() _schemaStateInitializer;
 
   bool _resetInProgress = false;
@@ -56,6 +62,17 @@ class DataResetService {
       boxEntryCounts: boxEntryCounts,
       privatePhotoCount: fileSystemPreview.privatePhotoCount,
       privatePhotoSizeBytes: fileSystemPreview.privatePhotoSizeBytes,
+      restoreOperationCount: fileSystemPreview.restoreOperationCount,
+      stagedRestoreBackupCount: fileSystemPreview.stagedRestoreBackupCount,
+      stagedRestoreBackupSizeBytes:
+          fileSystemPreview.stagedRestoreBackupSizeBytes,
+      stagedRestorePhotoCount: fileSystemPreview.stagedRestorePhotoCount,
+      stagedRestorePhotoSizeBytes:
+          fileSystemPreview.stagedRestorePhotoSizeBytes,
+      restoreOperationArtifactCount:
+          fileSystemPreview.restoreOperationArtifactCount,
+      restoreOperationArtifactSizeBytes:
+          fileSystemPreview.restoreOperationArtifactSizeBytes,
       rollbackSnapshotCount: fileSystemPreview.rollbackSnapshotCount,
       rollbackSnapshotSizeBytes: fileSystemPreview.rollbackSnapshotSizeBytes,
       restoreSnapshotArtifactCount:
@@ -81,8 +98,24 @@ class DataResetService {
       );
     }
     _resetInProgress = true;
+    BusinessWriteSuspension? suspension;
 
     try {
+      try {
+        suspension = await _businessWrites.suspend();
+      } catch (error) {
+        return DataResetResult(
+          successfulItemCount: 0,
+          failures: [
+            DataResetFailure(
+              stage: DataResetFailureStage.execution,
+              item: 'BusinessWriteCoordinator',
+              reason: '无法启动数据清理；Restore 或其他破坏性操作正在执行：$error',
+            ),
+          ],
+        );
+      }
+
       DataResetRollbackCheckpoint? checkpoint;
       final rollbackHook = _rollbackHook;
       if (rollbackHook != null) {
@@ -103,6 +136,10 @@ class DataResetService {
       }
 
       var successfulItemCount = 0;
+      var clearedRestoreOperationCount = 0;
+      var clearedStagedRestoreBackupCount = 0;
+      var clearedStagedRestorePhotoCount = 0;
+      var clearedRestoreOperationArtifactCount = 0;
       var clearedRollbackSnapshotCount = 0;
       var clearedRestoreSnapshotArtifactCount = 0;
       final failures = <DataResetFailure>[];
@@ -161,6 +198,28 @@ class DataResetService {
       }
 
       try {
+        final operationsResult = await _fileSystem.clearRestoreOperations();
+        successfulItemCount += operationsResult.successfulItemCount;
+        clearedRestoreOperationCount =
+            operationsResult.clearedRestoreOperationCount;
+        clearedStagedRestoreBackupCount =
+            operationsResult.clearedStagedRestoreBackupCount;
+        clearedStagedRestorePhotoCount =
+            operationsResult.clearedStagedRestorePhotoCount;
+        clearedRestoreOperationArtifactCount =
+            operationsResult.clearedRestoreOperationArtifactCount;
+        failures.addAll(operationsResult.failures);
+      } catch (error) {
+        failures.add(
+          DataResetFailure(
+            stage: DataResetFailureStage.restoreOperations,
+            item: 'restore_operations',
+            reason: error.toString(),
+          ),
+        );
+      }
+
+      try {
         final fileSystemResult = await _fileSystem.clearRestoreSnapshots();
         successfulItemCount += fileSystemResult.successfulItemCount;
         clearedRollbackSnapshotCount =
@@ -181,12 +240,18 @@ class DataResetService {
       return DataResetResult(
         successfulItemCount: successfulItemCount,
         failures: failures,
+        clearedRestoreOperationCount: clearedRestoreOperationCount,
+        clearedStagedRestoreBackupCount: clearedStagedRestoreBackupCount,
+        clearedStagedRestorePhotoCount: clearedStagedRestorePhotoCount,
+        clearedRestoreOperationArtifactCount:
+            clearedRestoreOperationArtifactCount,
         clearedRollbackSnapshotCount: clearedRollbackSnapshotCount,
         clearedRestoreSnapshotArtifactCount:
             clearedRestoreSnapshotArtifactCount,
         rollbackCheckpoint: checkpoint,
       );
     } finally {
+      suspension?.release();
       _resetInProgress = false;
     }
   }

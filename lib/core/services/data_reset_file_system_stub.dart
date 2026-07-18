@@ -5,6 +5,7 @@ class DefaultDataResetFileSystem implements DataResetFileSystemAdapter {
   const DefaultDataResetFileSystem({
     Object? applicationSupportDirectoryResolver,
     Object? restoreSnapshotsDirectoryResolver,
+    Object? restoreOperationsDirectoryResolver,
     Object? temporaryDirectoryResolver,
     Object? cacheDirectoryResolver,
     Object? entityDeleter,
@@ -16,6 +17,10 @@ class DefaultDataResetFileSystem implements DataResetFileSystemAdapter {
 
   @override
   Future<DataResetFileSystemResult> clearManagedFiles() async =>
+      DataResetFileSystemResult.empty;
+
+  @override
+  Future<DataResetFileSystemResult> clearRestoreOperations() async =>
       DataResetFileSystemResult.empty;
 
   @override

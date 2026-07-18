@@ -2,6 +2,10 @@ enum DataResetFailureStage {
   rollbackPreparation,
   hiveBox,
   privatePhotos,
+  restoreOperations,
+  restoreOperationBackups,
+  restoreOperationPhotos,
+  restoreOperationArtifacts,
   restoreSnapshots,
   restoreSnapshotArtifacts,
   temporaryFiles,
@@ -15,6 +19,11 @@ extension DataResetFailureStageText on DataResetFailureStage {
         DataResetFailureStage.rollbackPreparation => '回滚准备',
         DataResetFailureStage.hiveBox => '本地数据库',
         DataResetFailureStage.privatePhotos => '私有照片',
+        DataResetFailureStage.restoreOperations => 'Restore operation 目录',
+        DataResetFailureStage.restoreOperationBackups => 'Staged backup',
+        DataResetFailureStage.restoreOperationPhotos => 'Staged photo',
+        DataResetFailureStage.restoreOperationArtifacts =>
+          'Restore operation artifact',
         DataResetFailureStage.restoreSnapshots => 'Rollback snapshot archive',
         DataResetFailureStage.restoreSnapshotArtifacts =>
           'Snapshot cleanup artifact',
@@ -41,6 +50,13 @@ class DataResetFileSystemPreview {
   const DataResetFileSystemPreview({
     required this.privatePhotoCount,
     required this.privatePhotoSizeBytes,
+    required this.restoreOperationCount,
+    required this.stagedRestoreBackupCount,
+    required this.stagedRestoreBackupSizeBytes,
+    required this.stagedRestorePhotoCount,
+    required this.stagedRestorePhotoSizeBytes,
+    required this.restoreOperationArtifactCount,
+    required this.restoreOperationArtifactSizeBytes,
     required this.rollbackSnapshotCount,
     required this.rollbackSnapshotSizeBytes,
     required this.restoreSnapshotArtifactCount,
@@ -52,6 +68,13 @@ class DataResetFileSystemPreview {
   static const empty = DataResetFileSystemPreview(
     privatePhotoCount: 0,
     privatePhotoSizeBytes: 0,
+    restoreOperationCount: 0,
+    stagedRestoreBackupCount: 0,
+    stagedRestoreBackupSizeBytes: 0,
+    stagedRestorePhotoCount: 0,
+    stagedRestorePhotoSizeBytes: 0,
+    restoreOperationArtifactCount: 0,
+    restoreOperationArtifactSizeBytes: 0,
     rollbackSnapshotCount: 0,
     rollbackSnapshotSizeBytes: 0,
     restoreSnapshotArtifactCount: 0,
@@ -62,6 +85,13 @@ class DataResetFileSystemPreview {
 
   final int privatePhotoCount;
   final int privatePhotoSizeBytes;
+  final int restoreOperationCount;
+  final int stagedRestoreBackupCount;
+  final int stagedRestoreBackupSizeBytes;
+  final int stagedRestorePhotoCount;
+  final int stagedRestorePhotoSizeBytes;
+  final int restoreOperationArtifactCount;
+  final int restoreOperationArtifactSizeBytes;
   final int rollbackSnapshotCount;
   final int rollbackSnapshotSizeBytes;
   final int restoreSnapshotArtifactCount;
@@ -74,6 +104,10 @@ class DataResetFileSystemResult {
   const DataResetFileSystemResult({
     required this.successfulItemCount,
     required this.failures,
+    this.clearedRestoreOperationCount = 0,
+    this.clearedStagedRestoreBackupCount = 0,
+    this.clearedStagedRestorePhotoCount = 0,
+    this.clearedRestoreOperationArtifactCount = 0,
     this.clearedRollbackSnapshotCount = 0,
     this.clearedRestoreSnapshotArtifactCount = 0,
   });
@@ -81,12 +115,20 @@ class DataResetFileSystemResult {
   static const empty = DataResetFileSystemResult(
     successfulItemCount: 0,
     failures: [],
+    clearedRestoreOperationCount: 0,
+    clearedStagedRestoreBackupCount: 0,
+    clearedStagedRestorePhotoCount: 0,
+    clearedRestoreOperationArtifactCount: 0,
     clearedRollbackSnapshotCount: 0,
     clearedRestoreSnapshotArtifactCount: 0,
   );
 
   final int successfulItemCount;
   final List<DataResetFailure> failures;
+  final int clearedRestoreOperationCount;
+  final int clearedStagedRestoreBackupCount;
+  final int clearedStagedRestorePhotoCount;
+  final int clearedRestoreOperationArtifactCount;
   final int clearedRollbackSnapshotCount;
   final int clearedRestoreSnapshotArtifactCount;
 }
@@ -95,6 +137,8 @@ abstract interface class DataResetFileSystemAdapter {
   Future<DataResetFileSystemPreview> preview();
 
   Future<DataResetFileSystemResult> clearManagedFiles();
+
+  Future<DataResetFileSystemResult> clearRestoreOperations();
 
   Future<DataResetFileSystemResult> clearRestoreSnapshots();
 }
@@ -112,6 +156,13 @@ class DataResetPreview {
     required Map<String, int> boxEntryCounts,
     required this.privatePhotoCount,
     required this.privatePhotoSizeBytes,
+    required this.restoreOperationCount,
+    required this.stagedRestoreBackupCount,
+    required this.stagedRestoreBackupSizeBytes,
+    required this.stagedRestorePhotoCount,
+    required this.stagedRestorePhotoSizeBytes,
+    required this.restoreOperationArtifactCount,
+    required this.restoreOperationArtifactSizeBytes,
     required this.rollbackSnapshotCount,
     required this.rollbackSnapshotSizeBytes,
     required this.restoreSnapshotArtifactCount,
@@ -123,6 +174,13 @@ class DataResetPreview {
   final Map<String, int> boxEntryCounts;
   final int privatePhotoCount;
   final int privatePhotoSizeBytes;
+  final int restoreOperationCount;
+  final int stagedRestoreBackupCount;
+  final int stagedRestoreBackupSizeBytes;
+  final int stagedRestorePhotoCount;
+  final int stagedRestorePhotoSizeBytes;
+  final int restoreOperationArtifactCount;
+  final int restoreOperationArtifactSizeBytes;
   final int rollbackSnapshotCount;
   final int rollbackSnapshotSizeBytes;
   final int restoreSnapshotArtifactCount;
@@ -140,6 +198,7 @@ class DataResetPreview {
         '设置、登录账号与维护模式数据',
         '数据生命周期与 Schema 元数据（随后重建当前版本）',
         'Travel Mate 私有 imported_photos 照片副本',
+        'Travel Mate 内部 restore_operations 恢复暂存数据',
         'Travel Mate 内部 restore_snapshots rollback archives 与关联清理文件',
         'Travel Mate 临时生成文件',
         'Travel Mate App 缓存',
@@ -175,6 +234,10 @@ class DataResetResult {
   DataResetResult({
     required this.successfulItemCount,
     required List<DataResetFailure> failures,
+    this.clearedRestoreOperationCount = 0,
+    this.clearedStagedRestoreBackupCount = 0,
+    this.clearedStagedRestorePhotoCount = 0,
+    this.clearedRestoreOperationArtifactCount = 0,
     this.clearedRollbackSnapshotCount = 0,
     this.clearedRestoreSnapshotArtifactCount = 0,
     this.rollbackCheckpoint,
@@ -182,6 +245,10 @@ class DataResetResult {
 
   final int successfulItemCount;
   final List<DataResetFailure> failures;
+  final int clearedRestoreOperationCount;
+  final int clearedStagedRestoreBackupCount;
+  final int clearedStagedRestorePhotoCount;
+  final int clearedRestoreOperationArtifactCount;
   final int clearedRollbackSnapshotCount;
   final int clearedRestoreSnapshotArtifactCount;
   final DataResetRollbackCheckpoint? rollbackCheckpoint;

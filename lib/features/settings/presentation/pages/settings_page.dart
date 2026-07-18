@@ -344,6 +344,27 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                 suffix: _formatBytes(preview.privatePhotoSizeBytes),
               ),
               _PreviewCount(
+                label: 'Restore operations',
+                value: preview.restoreOperationCount,
+              ),
+              _PreviewCount(
+                label: 'Staged backups',
+                value: preview.stagedRestoreBackupCount,
+                suffix: _formatBytes(preview.stagedRestoreBackupSizeBytes),
+              ),
+              _PreviewCount(
+                label: 'Staged photos',
+                value: preview.stagedRestorePhotoCount,
+                suffix: _formatBytes(preview.stagedRestorePhotoSizeBytes),
+              ),
+              _PreviewCount(
+                label: 'Operation artifacts',
+                value: preview.restoreOperationArtifactCount,
+                suffix: _formatBytes(
+                  preview.restoreOperationArtifactSizeBytes,
+                ),
+              ),
+              _PreviewCount(
                 label: 'Rollback snapshot',
                 value: preview.rollbackSnapshotCount,
                 suffix: _formatBytes(preview.rollbackSnapshotSizeBytes),
@@ -398,6 +419,22 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text('成功删除 ${result.successfulItemCount} 项。'),
+              Text(
+                '已清理 Restore operations '
+                '${result.clearedRestoreOperationCount} 个。',
+              ),
+              Text(
+                '已清理 staged backups '
+                '${result.clearedStagedRestoreBackupCount} 份。',
+              ),
+              Text(
+                '已清理 staged photos '
+                '${result.clearedStagedRestorePhotoCount} 个。',
+              ),
+              Text(
+                '已清理 operation artifacts '
+                '${result.clearedRestoreOperationArtifactCount} 个。',
+              ),
               Text(
                 '已清理 rollback snapshot '
                 '${result.clearedRollbackSnapshotCount} 份。',
