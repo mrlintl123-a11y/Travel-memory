@@ -11,7 +11,7 @@
 <p align="center">
   <img alt="Flutter 3.27+" src="https://img.shields.io/badge/Flutter-3.27%2B-02569B?logo=flutter">
   <img alt="Dart 3.6+" src="https://img.shields.io/badge/Dart-3.6%2B-0175C2?logo=dart">
-  <img alt="Stable local-v0.3" src="https://img.shields.io/badge/stable-local--v0.3-2F6B5F">
+  <img alt="Stable v0.35" src="https://img.shields.io/badge/stable-v0.35-2F6B5F">
   <img alt="Platforms" src="https://img.shields.io/badge/platform-macOS%20%7C%20iOS%20%7C%20Android%20%7C%20Web-59636E">
 </p>
 
@@ -21,12 +21,10 @@ Travel Mate 围绕“照片 -> 地点 -> 足迹 -> 行程 -> 回忆”构建完�
 
 当前稳定基线：
 
-- Git tag：`local-v0.3-photo-intelligence`
-- Git commit：`9b13a95f5755abbf5b0154ffdeff845047111cdf`
-- 验证结果：`flutter analyze` 通过，206 项测试通过，macOS 与 Web Release 构建通过
+- 应用版本：`0.35.0+3`
+- Git tag：`v0.35-travel-memory`
+- 验证结果：`flutter analyze` 通过，308 项测试通过，macOS 与 Web Release 构建通过
 - 主要运行目标：macOS；iOS、Android 与 Web 保留对应实现或降级入口
-
-> `pubspec.yaml` 中的包版本仍是内部构建版本。对当前稳定功能范围的识别，请以 Git tag 和 commit 为准。
 
 ## 核心流程
 
@@ -101,6 +99,17 @@ Travel Mate 围绕“照片 -> 地点 -> 足迹 -> 行程 -> 回忆”构建完�
 - 明暗主题覆盖地图弹层、行程卡片、发现页、足迹卡片、Dialog、Chip、TextField 和菜单等常用控件。
 - 紧凑窗口与桌面宽窗口均有响应式布局和对比度测试。
 
+### 本地数据生命周期
+
+- 全局 Schema Version 和启动迁移门禁负责顺序升级本地数据；失败时停止进入业务页面，避免以不兼容结构继续写入。
+- 本地备份包含可恢复的 Hive 业务数据、manifest、Schema/格式版本、checksum 和 App 私有照片。
+- Restore Preview 会先校验格式、版本、checksum 与内容范围，不会在预览阶段修改当前数据。
+- Confirm Restore 使用独立 operation workspace 和 rollback snapshot；Hive 或私有照片恢复失败时会尝试回滚两侧状态。
+- 备份中的外部 Finder/Photos 照片不会复制进 archive；恢复后以“原照片不可用”安全占位，等待用户重新关联或导入。
+- Data Reset 在执行前列出 Hive、私有照片、restore operations、staged 文件、rollback snapshots 和关联 artifact。
+- Reset 只清理 App 管理的数据，不删除用户导出的备份、Finder 原图或 Photos 系统相册原图。
+- Restore、Reset 和 Repository 写入共用协调器，避免活跃恢复目录被并发清理或恢复期间出现业务写入。
+
 ## 隐私与数据安全
 
 Travel Mate 是本地优先应用，但“本地优先”不等于所有功能都完全离线。
@@ -111,11 +120,13 @@ Travel Mate 是本地优先应用，但“本地优先”不等于所有功能�
 - Hive 数据库与 SharedPreferences 状态。
 - 从系统相册或 Finder 导入后创建的 App 私有照片副本。
 - 重复检测使用的内容哈希、文件大小和来源元数据。
+- 用户主动执行 Restore 时创建的受管 operation workspace 和 rollback snapshot；成功清理或 Data Reset 后移除。
 
 ### 不会执行的操作
 
 - 当前版本没有把用户照片、足迹或行程上传到 Travel Mate 后端。
 - 删除照片记录时不会删除 Photos 系统相册或 Finder 原图。
+- Backup、Restore 和 Data Reset 不会修改用户在 App 容器之外保存的备份或原始照片。
 - 行程建议在用户确认前不会写入 Trip 或修改 Footprint。
 - 管理员页面不提供用户私人记录浏览入口。
 
@@ -148,7 +159,7 @@ macOS Release 具备以下 Sandbox entitlement：
 ```mermaid
 flowchart LR
     UI["Feature pages and widgets"] --> State["Riverpod providers"]
-    State --> Services["Import, geocoding, duplicate and suggestion services"]
+    State --> Services["Import, location, backup, restore and reset services"]
     Services --> Repositories["Local repositories"]
     Repositories --> Storage["Hive and SharedPreferences"]
     Services --> Files["App private photo storage"]
@@ -168,6 +179,7 @@ flowchart LR
 - geolocator + permission_handler 定位与权限
 - MapKit / CLGeocoder / Android Geocoder 原生地点能力
 - Photon + OpenStreetMap 全球地点候选
+- archive + crypto 本地备份封装、checksum 和恢复校验
 - crypto 内容哈希与本地密码 salted hash
 - share_plus + gal 分享与保存
 
@@ -178,7 +190,7 @@ lib/
 ├── app/                 # 应用入口、路由、主题与设计 token
 ├── core/
 │   ├── providers/       # Riverpod Provider
-│   └── services/        # 导入、地点、地图、重复检测、行程建议等服务
+│   └── services/        # 导入、地点、备份、恢复、清理和迁移等服务
 ├── data/
 │   ├── models/          # Photo、Footprint、Trip、FlexibleTime 等模型
 │   └── repositories/    # Hive 本地 Repository
@@ -258,7 +270,7 @@ flutter test --no-pub
 git diff --check
 ```
 
-当前稳定基线包含 206 项通过的测试，覆盖：
+当前稳定基线包含 308 项通过的测试，覆盖：
 
 - 照片导入、EXIF 和 iCloud 失败处理
 - 内容哈希与重复照片清理安全边界
@@ -267,6 +279,11 @@ git diff --check
 - 行程建议的只读阶段、确认创建和忽略状态
 - 足迹详情响应式布局和主题对比度
 - macOS 地点服务及 network entitlement 配置
+- Schema Migration、Backup manifest/checksum 和 Restore Preview
+- Restore Execution、双侧 rollback、重复恢复与重启恢复
+- Data Reset 的 operations/snapshots 分类、路径安全、失败语义和幂等性
+- External Photo unavailable 在 Gallery、Photo Detail 和 Footprint Detail 的安全占位
+- Restore、Reset 与 Repository 写入的共享协调和并发保护
 
 ### Release 构建
 
@@ -305,14 +322,16 @@ Photon 搜索使用 OpenStreetMap 数据，界面会展示相应 attribution。A
 
 ## 数据兼容与升级
 
-- 当前稳定版本兼容已有本地 Hive 记录。
+- 当前稳定版本通过全局 Schema Version 和 Migration Service 兼容已有本地 Hive 记录。
+- 启动迁移按版本顺序执行并持久化状态；失败时进入保护页面，不继续打开业务数据。
+- 备份服务可生成本地备份；设置页在校验预览后执行 Restore，并在恢复前自动创建 rollback snapshot。
 - 升级到当前版本不要求清空 Hive，也不要求重新导入照片。
 - 旧记录缺少结构化地点、内容哈希或时间精度时，会按可空字段和维护流程逐步补全。
-- 在任何手工迁移、清理或重装前，建议先备份应用数据目录和重要照片。
+- Data Reset 只清理 App 管理的 Hive、私有照片、缓存和恢复工作目录，不删除外部备份或原图。
 
 ## 已知限制
 
-- 当前没有真实云端账号、跨设备同步或自动备份恢复。
+- 当前没有真实云端账号、跨设备同步或自动云端备份；备份与恢复由用户在本地手动执行。
 - 本地账号与演示验证码只用于设备内体验，不等同于生产身份系统。
 - Web 不具备与 macOS/iOS/Android 相同的系统相册和本地文件语义。
 - 离线地图目前完成文件登记与状态管理，尚未接入 MBTiles/PMTiles 的真实底图渲染。
