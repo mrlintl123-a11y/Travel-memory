@@ -12,6 +12,7 @@ import '../constants/storage_keys.dart';
 import 'backup_reader.dart';
 import 'backup_service.dart';
 import 'business_write_coordinator.dart';
+import 'database_service.dart';
 import 'managed_path_safety.dart';
 import 'migration_service.dart';
 import 'restore_integrity_checker.dart';
@@ -196,7 +197,8 @@ class RestoreExecutionService {
         _applicationSupportDirectoryResolver =
             applicationSupportDirectoryResolver ??
                 getApplicationSupportDirectory,
-        _businessWrites = businessWrites ?? BusinessWriteCoordinator(),
+        _businessWrites =
+            businessWrites ?? DatabaseService.instance.businessWrites,
         _capacityGuard = capacityGuard,
         _migrationRunner = migrationRunner ?? _runDefaultMigration,
         _integrityChecker = integrityChecker,
@@ -214,6 +216,9 @@ class RestoreExecutionService {
 
   static const String rollbackDirectoryName = 'restore_snapshots';
   static const String operationDirectoryName = 'restore_operations';
+  static const String stagedBackupFileName =
+      'incoming${BackupService.fileExtension}';
+  static const String stagedPhotosDirectoryName = 'staged_imported_photos';
   static const String _appVersion = '0.1.1+2';
   static const Uuid _uuid = Uuid();
 
@@ -252,6 +257,10 @@ class RestoreExecutionService {
 
     try {
       final support = await _validatedSupportDirectory();
+      // The operation workspace contains a complete backup and private-photo
+      // copies. Hold the shared destructive-operation barrier before creating
+      // it so Data Reset can never delete a live Restore workspace.
+      suspension = await _businessWrites.suspend();
       final operationsRoot = await _managedChildDirectory(
         support,
         operationDirectoryName,
@@ -278,7 +287,7 @@ class RestoreExecutionService {
         operationDirectory.path,
       );
       final stagedBackup = File(
-        p.join(operationDirectory.path, 'incoming.travelmate-backup'),
+        p.join(operationDirectory.path, stagedBackupFileName),
       );
       await _stageSelectedBackup(selectedBackup, stagedBackup);
 
@@ -300,7 +309,7 @@ class RestoreExecutionService {
       currentStage = RestoreExecutionStage.photoStaging;
       await _enterStage(currentStage);
       final stagedPhotos = Directory(
-        p.join(operationDirectory.path, 'staged_imported_photos'),
+        p.join(operationDirectory.path, stagedPhotosDirectoryName),
       );
       final photoDigests = await _extractPrivatePhotos(
         stagedBackup,
@@ -323,9 +332,8 @@ class RestoreExecutionService {
 
       currentStage = RestoreExecutionStage.rollbackSnapshot;
       await _enterStage(currentStage);
-      // Hold the write barrier while snapshotting so the durable backup and
-      // the in-memory rollback image describe exactly the same live state.
-      suspension = await _businessWrites.suspend();
+      // The barrier acquired before staging remains held, so the durable
+      // backup and in-memory rollback image describe the same live state.
       liveHiveSnapshot = _captureLiveHiveSnapshot();
       rollbackSnapshot = File(
         p.join(snapshotsRoot.path, _rollbackFileName()),

@@ -6,6 +6,7 @@ import 'package:path_provider/path_provider.dart';
 import 'backup_service.dart';
 import 'data_reset_models.dart';
 import 'managed_path_safety.dart';
+import 'restore_execution_service.dart';
 
 typedef DataResetDirectoryResolver = Future<Directory?> Function();
 typedef DataResetEntityDeleter = Future<void> Function(
@@ -19,6 +20,7 @@ class DefaultDataResetFileSystem implements DataResetFileSystemAdapter {
     DataResetDirectoryResolver applicationSupportDirectoryResolver =
         getApplicationSupportDirectory,
     DataResetDirectoryResolver? restoreSnapshotsDirectoryResolver,
+    DataResetDirectoryResolver? restoreOperationsDirectoryResolver,
     DataResetDirectoryResolver temporaryDirectoryResolver =
         getTemporaryDirectory,
     DataResetDirectoryResolver cacheDirectoryResolver =
@@ -27,12 +29,15 @@ class DefaultDataResetFileSystem implements DataResetFileSystemAdapter {
   })  : _applicationSupportDirectoryResolver =
             applicationSupportDirectoryResolver,
         _restoreSnapshotsDirectoryResolver = restoreSnapshotsDirectoryResolver,
+        _restoreOperationsDirectoryResolver =
+            restoreOperationsDirectoryResolver,
         _temporaryDirectoryResolver = temporaryDirectoryResolver,
         _cacheDirectoryResolver = cacheDirectoryResolver,
         _entityDeleter = entityDeleter;
 
   final DataResetDirectoryResolver _applicationSupportDirectoryResolver;
   final DataResetDirectoryResolver? _restoreSnapshotsDirectoryResolver;
+  final DataResetDirectoryResolver? _restoreOperationsDirectoryResolver;
   final DataResetDirectoryResolver _temporaryDirectoryResolver;
   final DataResetDirectoryResolver _cacheDirectoryResolver;
   final DataResetEntityDeleter? _entityDeleter;
@@ -40,6 +45,9 @@ class DefaultDataResetFileSystem implements DataResetFileSystemAdapter {
   @override
   Future<DataResetFileSystemPreview> preview() async {
     final privatePhotos = await _scan(await _privatePhotosDirectory());
+    final restoreOperations = await _scanRestoreOperations(
+      await _restoreOperationsDirectory(),
+    );
     final restoreSnapshots = await _scanRestoreSnapshots(
       await _restoreSnapshotsDirectory(),
     );
@@ -48,6 +56,13 @@ class DefaultDataResetFileSystem implements DataResetFileSystemAdapter {
     return DataResetFileSystemPreview(
       privatePhotoCount: privatePhotos.fileCount,
       privatePhotoSizeBytes: privatePhotos.sizeBytes,
+      restoreOperationCount: restoreOperations.operationCount,
+      stagedRestoreBackupCount: restoreOperations.stagedBackupCount,
+      stagedRestoreBackupSizeBytes: restoreOperations.stagedBackupSizeBytes,
+      stagedRestorePhotoCount: restoreOperations.stagedPhotoCount,
+      stagedRestorePhotoSizeBytes: restoreOperations.stagedPhotoSizeBytes,
+      restoreOperationArtifactCount: restoreOperations.artifactCount,
+      restoreOperationArtifactSizeBytes: restoreOperations.artifactSizeBytes,
       rollbackSnapshotCount: restoreSnapshots.fileCount,
       rollbackSnapshotSizeBytes: restoreSnapshots.sizeBytes,
       restoreSnapshotArtifactCount: restoreSnapshots.artifactFileCount,
@@ -115,6 +130,32 @@ class DefaultDataResetFileSystem implements DataResetFileSystemAdapter {
   }
 
   @override
+  Future<DataResetFileSystemResult> clearRestoreOperations() async {
+    try {
+      final root = await _restoreOperationsDirectory();
+      final rootPath = ManagedPathSafety.validatedRootPath(
+        root,
+        requiredBaseName: RestoreExecutionService.operationDirectoryName,
+      );
+      return _clearRestoreOperationsRoot(
+        Directory(rootPath),
+        rootPath: rootPath,
+      );
+    } catch (error) {
+      return DataResetFileSystemResult(
+        successfulItemCount: 0,
+        failures: [
+          DataResetFailure(
+            stage: DataResetFailureStage.restoreOperations,
+            item: RestoreExecutionService.operationDirectoryName,
+            reason: error.toString(),
+          ),
+        ],
+      );
+    }
+  }
+
+  @override
   Future<DataResetFileSystemResult> clearRestoreSnapshots() async {
     try {
       final root = await _restoreSnapshotsDirectory();
@@ -141,15 +182,27 @@ class DefaultDataResetFileSystem implements DataResetFileSystemAdapter {
   }
 
   /// Convenience entry point for direct filesystem tests. DataResetService
-  /// invokes the two phases separately so schema initialization happens
-  /// before historical restore snapshots are deleted.
+  /// invokes the phases separately so schema initialization happens before
+  /// historical restore operations and snapshots are deleted.
   Future<DataResetFileSystemResult> clear() async {
     final managed = await clearManagedFiles();
+    final operations = await clearRestoreOperations();
     final snapshots = await clearRestoreSnapshots();
     return DataResetFileSystemResult(
-      successfulItemCount:
-          managed.successfulItemCount + snapshots.successfulItemCount,
-      failures: [...managed.failures, ...snapshots.failures],
+      successfulItemCount: managed.successfulItemCount +
+          operations.successfulItemCount +
+          snapshots.successfulItemCount,
+      failures: [
+        ...managed.failures,
+        ...operations.failures,
+        ...snapshots.failures,
+      ],
+      clearedRestoreOperationCount: operations.clearedRestoreOperationCount,
+      clearedStagedRestoreBackupCount:
+          operations.clearedStagedRestoreBackupCount,
+      clearedStagedRestorePhotoCount: operations.clearedStagedRestorePhotoCount,
+      clearedRestoreOperationArtifactCount:
+          operations.clearedRestoreOperationArtifactCount,
       clearedRollbackSnapshotCount: snapshots.clearedRollbackSnapshotCount,
       clearedRestoreSnapshotArtifactCount:
           snapshots.clearedRestoreSnapshotArtifactCount,
@@ -193,6 +246,35 @@ class DefaultDataResetFileSystem implements DataResetFileSystemAdapter {
     return ManagedPathSafety.validateRealDirectory(
       Directory(snapshotsPath),
       requiredBaseName: 'restore_snapshots',
+      rejectLinksInTree: true,
+    );
+  }
+
+  Future<Directory> _restoreOperationsDirectory() async {
+    final support = await _applicationSupportDirectory();
+    final resolver = _restoreOperationsDirectoryResolver;
+    final operations = resolver == null
+        ? Directory(
+            p.join(
+              support.path,
+              RestoreExecutionService.operationDirectoryName,
+            ),
+          )
+        : await resolver();
+    final operationsPath = ManagedPathSafety.validatedRootPath(
+      operations,
+      requiredBaseName: RestoreExecutionService.operationDirectoryName,
+    );
+    ManagedPathSafety.ensureWithinRoot(support.path, operationsPath);
+    if (!p.equals(p.dirname(operationsPath), support.path)) {
+      throw FileSystemException(
+        'restore_operations must be a direct child of Application Support',
+        operationsPath,
+      );
+    }
+    return ManagedPathSafety.validateRealDirectory(
+      Directory(operationsPath),
+      requiredBaseName: RestoreExecutionService.operationDirectoryName,
       rejectLinksInTree: true,
     );
   }
@@ -243,6 +325,74 @@ class DefaultDataResetFileSystem implements DataResetFileSystemAdapter {
       fileCount: fileCount,
       entryCount: entryCount,
       sizeBytes: sizeBytes,
+    );
+  }
+
+  Future<_RestoreOperationDirectorySnapshot> _scanRestoreOperations(
+    Directory root,
+  ) async {
+    final rootPath = ManagedPathSafety.validatedRootPath(
+      root,
+      requiredBaseName: RestoreExecutionService.operationDirectoryName,
+    );
+    final rootType = await FileSystemEntity.type(rootPath, followLinks: false);
+    if (rootType == FileSystemEntityType.notFound) {
+      return const _RestoreOperationDirectorySnapshot();
+    }
+    if (rootType != FileSystemEntityType.directory) {
+      throw FileSystemException(
+        'restore_operations must be a real directory',
+        rootPath,
+      );
+    }
+
+    var operationCount = 0;
+    await for (final entity in Directory(rootPath).list(followLinks: false)) {
+      final entityPath = p.normalize(entity.path);
+      ManagedPathSafety.ensureWithinRoot(rootPath, entityPath);
+      if (await FileSystemEntity.type(entityPath, followLinks: false) ==
+          FileSystemEntityType.directory) {
+        operationCount++;
+      }
+    }
+
+    var stagedBackupCount = 0;
+    var stagedBackupSizeBytes = 0;
+    var stagedPhotoCount = 0;
+    var stagedPhotoSizeBytes = 0;
+    var artifactCount = 0;
+    var artifactSizeBytes = 0;
+    await for (final entity
+        in Directory(rootPath).list(recursive: true, followLinks: false)) {
+      final entityPath = p.normalize(entity.path);
+      ManagedPathSafety.ensureWithinRoot(rootPath, entityPath);
+      final type = await FileSystemEntity.type(entityPath, followLinks: false);
+      if (type != FileSystemEntityType.file) continue;
+
+      final sizeBytes = await File(entityPath).length();
+      switch (_restoreOperationFileKind(rootPath, entityPath)) {
+        case _RestoreOperationFileKind.stagedBackup:
+          stagedBackupCount++;
+          stagedBackupSizeBytes += sizeBytes;
+          break;
+        case _RestoreOperationFileKind.stagedPhoto:
+          stagedPhotoCount++;
+          stagedPhotoSizeBytes += sizeBytes;
+          break;
+        case _RestoreOperationFileKind.artifact:
+          artifactCount++;
+          artifactSizeBytes += sizeBytes;
+          break;
+      }
+    }
+    return _RestoreOperationDirectorySnapshot(
+      operationCount: operationCount,
+      stagedBackupCount: stagedBackupCount,
+      stagedBackupSizeBytes: stagedBackupSizeBytes,
+      stagedPhotoCount: stagedPhotoCount,
+      stagedPhotoSizeBytes: stagedPhotoSizeBytes,
+      artifactCount: artifactCount,
+      artifactSizeBytes: artifactSizeBytes,
     );
   }
 
@@ -326,6 +476,109 @@ class DefaultDataResetFileSystem implements DataResetFileSystemAdapter {
     );
   }
 
+  Future<DataResetFileSystemResult> _clearRestoreOperationsRoot(
+    Directory root, {
+    required String rootPath,
+  }) async {
+    final failures = <DataResetFailure>[];
+    final counts = _RestoreOperationClearCounts();
+    final rootType = await FileSystemEntity.type(rootPath, followLinks: false);
+    if (rootType == FileSystemEntityType.notFound) {
+      return DataResetFileSystemResult(
+        successfulItemCount: 0,
+        failures: failures,
+      );
+    }
+    if (rootType != FileSystemEntityType.directory) {
+      throw FileSystemException(
+        'restore_operations must be a real directory',
+        rootPath,
+      );
+    }
+
+    await _clearRestoreOperationChildren(
+      root,
+      rootPath: rootPath,
+      counts: counts,
+      failures: failures,
+    );
+    return DataResetFileSystemResult(
+      successfulItemCount: counts.operationCount +
+          counts.stagedBackupCount +
+          counts.stagedPhotoCount +
+          counts.artifactCount,
+      failures: failures,
+      clearedRestoreOperationCount: counts.operationCount,
+      clearedStagedRestoreBackupCount: counts.stagedBackupCount,
+      clearedStagedRestorePhotoCount: counts.stagedPhotoCount,
+      clearedRestoreOperationArtifactCount: counts.artifactCount,
+    );
+  }
+
+  Future<void> _clearRestoreOperationChildren(
+    Directory directory, {
+    required String rootPath,
+    required _RestoreOperationClearCounts counts,
+    required List<DataResetFailure> failures,
+  }) async {
+    List<FileSystemEntity> children;
+    try {
+      children = await directory.list(followLinks: false).toList();
+    } catch (error) {
+      failures.add(
+        DataResetFailure(
+          stage: DataResetFailureStage.restoreOperations,
+          item: directory.path,
+          reason: error.toString(),
+        ),
+      );
+      return;
+    }
+
+    for (final child in children) {
+      final childPath = p.normalize(child.path);
+      var stage = DataResetFailureStage.restoreOperationArtifacts;
+      try {
+        ManagedPathSafety.ensureWithinRoot(rootPath, childPath);
+        final type = await FileSystemEntity.type(childPath, followLinks: false);
+        if (type == FileSystemEntityType.directory) {
+          await _clearRestoreOperationChildren(
+            Directory(childPath),
+            rootPath: rootPath,
+            counts: counts,
+            failures: failures,
+          );
+          final isEmpty = await Directory(
+            childPath,
+          ).list(followLinks: false).isEmpty;
+          if (isEmpty) {
+            stage = DataResetFailureStage.restoreOperations;
+            await _deleteEntity(Directory(childPath));
+            if (p.equals(p.dirname(childPath), rootPath)) {
+              counts.operationCount++;
+            }
+          }
+        } else if (type == FileSystemEntityType.file) {
+          final kind = _restoreOperationFileKind(rootPath, childPath);
+          stage = kind.failureStage;
+          await _deleteEntity(File(childPath));
+          counts.increment(kind);
+        } else if (type == FileSystemEntityType.link) {
+          await _deleteEntity(Link(childPath));
+          counts.artifactCount++;
+        }
+      } catch (error) {
+        failures.add(
+          DataResetFailure(
+            stage: stage,
+            item: childPath,
+            reason: error.toString(),
+          ),
+        );
+      }
+    }
+  }
+
   Future<void> _clearRestoreSnapshotChildren(
     Directory directory, {
     required String rootPath,
@@ -392,6 +645,23 @@ class DefaultDataResetFileSystem implements DataResetFileSystemAdapter {
 
   bool _isRollbackArchive(String path) =>
       p.basename(path).endsWith(BackupService.fileExtension);
+
+  _RestoreOperationFileKind _restoreOperationFileKind(
+    String rootPath,
+    String filePath,
+  ) {
+    final relativeSegments = p.split(p.relative(filePath, from: rootPath));
+    if (relativeSegments.length == 2 &&
+        relativeSegments.last == RestoreExecutionService.stagedBackupFileName) {
+      return _RestoreOperationFileKind.stagedBackup;
+    }
+    if (relativeSegments.length >= 3 &&
+        relativeSegments[1] ==
+            RestoreExecutionService.stagedPhotosDirectoryName) {
+      return _RestoreOperationFileKind.stagedPhoto;
+    }
+    return _RestoreOperationFileKind.artifact;
+  }
 
   Future<void> _deleteEntity(FileSystemEntity entity) {
     final deleter = _entityDeleter;
@@ -517,6 +787,64 @@ class _RestoreSnapshotDirectorySnapshot {
   final int sizeBytes;
   final int artifactFileCount;
   final int artifactSizeBytes;
+}
+
+class _RestoreOperationDirectorySnapshot {
+  const _RestoreOperationDirectorySnapshot({
+    this.operationCount = 0,
+    this.stagedBackupCount = 0,
+    this.stagedBackupSizeBytes = 0,
+    this.stagedPhotoCount = 0,
+    this.stagedPhotoSizeBytes = 0,
+    this.artifactCount = 0,
+    this.artifactSizeBytes = 0,
+  });
+
+  final int operationCount;
+  final int stagedBackupCount;
+  final int stagedBackupSizeBytes;
+  final int stagedPhotoCount;
+  final int stagedPhotoSizeBytes;
+  final int artifactCount;
+  final int artifactSizeBytes;
+}
+
+enum _RestoreOperationFileKind {
+  stagedBackup,
+  stagedPhoto,
+  artifact,
+}
+
+extension on _RestoreOperationFileKind {
+  DataResetFailureStage get failureStage => switch (this) {
+        _RestoreOperationFileKind.stagedBackup =>
+          DataResetFailureStage.restoreOperationBackups,
+        _RestoreOperationFileKind.stagedPhoto =>
+          DataResetFailureStage.restoreOperationPhotos,
+        _RestoreOperationFileKind.artifact =>
+          DataResetFailureStage.restoreOperationArtifacts,
+      };
+}
+
+class _RestoreOperationClearCounts {
+  int operationCount = 0;
+  int stagedBackupCount = 0;
+  int stagedPhotoCount = 0;
+  int artifactCount = 0;
+
+  void increment(_RestoreOperationFileKind kind) {
+    switch (kind) {
+      case _RestoreOperationFileKind.stagedBackup:
+        stagedBackupCount++;
+        break;
+      case _RestoreOperationFileKind.stagedPhoto:
+        stagedPhotoCount++;
+        break;
+      case _RestoreOperationFileKind.artifact:
+        artifactCount++;
+        break;
+    }
+  }
 }
 
 class _RestoreSnapshotClearCounts {

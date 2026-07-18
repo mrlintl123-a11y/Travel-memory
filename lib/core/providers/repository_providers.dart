@@ -16,7 +16,9 @@ final databaseServiceProvider = Provider<DatabaseService>(
 );
 
 final dataResetServiceProvider = Provider<DataResetService>(
-  (ref) => DataResetService(),
+  (ref) => DataResetService(
+    businessWrites: ref.watch(databaseServiceProvider).businessWrites,
+  ),
 );
 
 final restoreExecutionServiceProvider = Provider<RestoreExecutionService>(
