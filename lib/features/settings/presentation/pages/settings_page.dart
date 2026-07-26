@@ -137,7 +137,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               const _Item(
                 icon: Icons.info_outline,
                 title: '版本',
-                subtitle: '0.35.0 (3)',
+                subtitle: '0.35.0 (4)',
               ),
               _Item(
                 icon: Icons.privacy_tip_outlined,

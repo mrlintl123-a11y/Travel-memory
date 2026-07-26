@@ -6,7 +6,7 @@ class AppConstants {
   static const String appName = '足迹';
 
   /// 与 pubspec.yaml 保持同步，供本地归档 manifest 使用。
-  static const String appVersion = '0.35.0+3';
+  static const String appVersion = '0.35.0+4';
 
   /// 高德地图 API Key
   /// 通过编译参数注入：--dart-define=AMAP_KEY=xxx

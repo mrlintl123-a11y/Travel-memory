@@ -288,7 +288,7 @@ void main() {
     expect(find.text('正在准备一致快照，请勿关闭 App…'), findsOneWidget);
     expect(service.createCalls, 1);
     expect(service.lastOverwriteExisting, isTrue);
-    expect(service.lastAppVersion, '0.35.0+3');
+    expect(service.lastAppVersion, '0.35.0+4');
 
     createCompleter.complete();
     await tester.pump(const Duration(milliseconds: 500));
