@@ -21,6 +21,8 @@ class DefaultDataResetFileSystem implements DataResetFileSystemAdapter {
         getApplicationSupportDirectory,
     DataResetDirectoryResolver? restoreSnapshotsDirectoryResolver,
     DataResetDirectoryResolver? restoreOperationsDirectoryResolver,
+    DataResetDirectoryResolver? backupOperationsDirectoryResolver,
+    DataResetDirectoryResolver? photoDeleteQuarantineDirectoryResolver,
     DataResetDirectoryResolver temporaryDirectoryResolver =
         getTemporaryDirectory,
     DataResetDirectoryResolver cacheDirectoryResolver =
@@ -31,6 +33,9 @@ class DefaultDataResetFileSystem implements DataResetFileSystemAdapter {
         _restoreSnapshotsDirectoryResolver = restoreSnapshotsDirectoryResolver,
         _restoreOperationsDirectoryResolver =
             restoreOperationsDirectoryResolver,
+        _backupOperationsDirectoryResolver = backupOperationsDirectoryResolver,
+        _photoDeleteQuarantineDirectoryResolver =
+            photoDeleteQuarantineDirectoryResolver,
         _temporaryDirectoryResolver = temporaryDirectoryResolver,
         _cacheDirectoryResolver = cacheDirectoryResolver,
         _entityDeleter = entityDeleter;
@@ -38,6 +43,8 @@ class DefaultDataResetFileSystem implements DataResetFileSystemAdapter {
   final DataResetDirectoryResolver _applicationSupportDirectoryResolver;
   final DataResetDirectoryResolver? _restoreSnapshotsDirectoryResolver;
   final DataResetDirectoryResolver? _restoreOperationsDirectoryResolver;
+  final DataResetDirectoryResolver? _backupOperationsDirectoryResolver;
+  final DataResetDirectoryResolver? _photoDeleteQuarantineDirectoryResolver;
   final DataResetDirectoryResolver _temporaryDirectoryResolver;
   final DataResetDirectoryResolver _cacheDirectoryResolver;
   final DataResetEntityDeleter? _entityDeleter;
@@ -51,6 +58,8 @@ class DefaultDataResetFileSystem implements DataResetFileSystemAdapter {
     final restoreSnapshots = await _scanRestoreSnapshots(
       await _restoreSnapshotsDirectory(),
     );
+    final backupOperations = await _scan(await _backupOperationsDirectory());
+    final quarantine = await _scan(await _photoDeleteQuarantineDirectory());
     final temporary = await _scan(await _temporaryDirectoryResolver());
     final cache = await _scan(await _cacheDirectoryResolver());
     return DataResetFileSystemPreview(
@@ -69,6 +78,10 @@ class DefaultDataResetFileSystem implements DataResetFileSystemAdapter {
       restoreSnapshotArtifactSizeBytes: restoreSnapshots.artifactSizeBytes,
       temporaryEntryCount: temporary.entryCount,
       cacheEntryCount: cache.entryCount,
+      backupOperationArtifactCount: backupOperations.fileCount,
+      backupOperationArtifactSizeBytes: backupOperations.sizeBytes,
+      quarantineFileCount: quarantine.fileCount,
+      quarantineSizeBytes: quarantine.sizeBytes,
     );
   }
 
@@ -77,6 +90,8 @@ class DefaultDataResetFileSystem implements DataResetFileSystemAdapter {
     var successfulItemCount = 0;
     final failures = <DataResetFailure>[];
     final clearedRoots = <String>{};
+    var clearedBackupOperationArtifactCount = 0;
+    var clearedQuarantineFileCount = 0;
 
     final targets = <_DirectoryTarget>[
       _DirectoryTarget(
@@ -84,6 +99,18 @@ class DefaultDataResetFileSystem implements DataResetFileSystemAdapter {
         label: 'imported_photos',
         resolve: _privatePhotosDirectory,
         requiredBaseName: 'imported_photos',
+      ),
+      _DirectoryTarget(
+        stage: DataResetFailureStage.backupOperations,
+        label: 'backup_operations',
+        resolve: _backupOperationsDirectory,
+        requiredBaseName: 'backup_operations',
+      ),
+      _DirectoryTarget(
+        stage: DataResetFailureStage.photoDeleteQuarantine,
+        label: 'photo_delete_quarantine',
+        resolve: _photoDeleteQuarantineDirectory,
+        requiredBaseName: 'photo_delete_quarantine',
       ),
       _DirectoryTarget(
         stage: DataResetFailureStage.temporaryFiles,
@@ -112,6 +139,11 @@ class DefaultDataResetFileSystem implements DataResetFileSystemAdapter {
           failures: failures,
         );
         successfulItemCount += clearedItemCount;
+        if (target.label == 'backup_operations') {
+          clearedBackupOperationArtifactCount = clearedItemCount;
+        } else if (target.label == 'photo_delete_quarantine') {
+          clearedQuarantineFileCount = clearedItemCount;
+        }
       } catch (error) {
         failures.add(
           DataResetFailure(
@@ -126,6 +158,8 @@ class DefaultDataResetFileSystem implements DataResetFileSystemAdapter {
     return DataResetFileSystemResult(
       successfulItemCount: successfulItemCount,
       failures: failures,
+      clearedBackupOperationArtifactCount: clearedBackupOperationArtifactCount,
+      clearedQuarantineFileCount: clearedQuarantineFileCount,
     );
   }
 
@@ -206,6 +240,9 @@ class DefaultDataResetFileSystem implements DataResetFileSystemAdapter {
       clearedRollbackSnapshotCount: snapshots.clearedRollbackSnapshotCount,
       clearedRestoreSnapshotArtifactCount:
           snapshots.clearedRestoreSnapshotArtifactCount,
+      clearedBackupOperationArtifactCount:
+          managed.clearedBackupOperationArtifactCount,
+      clearedQuarantineFileCount: managed.clearedQuarantineFileCount,
     );
   }
 
@@ -275,6 +312,42 @@ class DefaultDataResetFileSystem implements DataResetFileSystemAdapter {
     return ManagedPathSafety.validateRealDirectory(
       Directory(operationsPath),
       requiredBaseName: RestoreExecutionService.operationDirectoryName,
+      rejectLinksInTree: true,
+    );
+  }
+
+  Future<Directory> _backupOperationsDirectory() => _managedDirectChild(
+        'backup_operations',
+        _backupOperationsDirectoryResolver,
+      );
+
+  Future<Directory> _photoDeleteQuarantineDirectory() => _managedDirectChild(
+        'photo_delete_quarantine',
+        _photoDeleteQuarantineDirectoryResolver,
+      );
+
+  Future<Directory> _managedDirectChild(
+    String name,
+    DataResetDirectoryResolver? resolver,
+  ) async {
+    final support = await _applicationSupportDirectory();
+    final directory = resolver == null
+        ? Directory(p.join(support.path, name))
+        : await resolver();
+    final path = ManagedPathSafety.validatedRootPath(
+      directory,
+      requiredBaseName: name,
+    );
+    ManagedPathSafety.ensureWithinRoot(support.path, path);
+    if (!p.equals(p.dirname(path), support.path)) {
+      throw FileSystemException(
+        '$name must be a direct child of Application Support',
+        path,
+      );
+    }
+    return ManagedPathSafety.validateRealDirectory(
+      Directory(path),
+      requiredBaseName: name,
       rejectLinksInTree: true,
     );
   }

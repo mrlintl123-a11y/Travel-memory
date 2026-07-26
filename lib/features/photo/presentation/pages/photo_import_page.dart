@@ -10,8 +10,8 @@ import 'package:photo_manager/photo_manager.dart';
 import '../../../../app/routes/route_names.dart';
 import '../../../../app/theme/app_colors.dart';
 import '../../../../core/providers/repository_providers.dart';
-import '../../../../core/services/imported_photo_storage_service.dart';
 import '../../../../core/services/local_image_import_service.dart';
+import '../../../../core/services/private_photo_import_service.dart';
 import '../../../../core/services/photo_import_metadata_resolver.dart';
 import '../../../../core/services/photo_import_progress.dart';
 import '../../../../core/services/photo_library_permission.dart';
@@ -19,6 +19,7 @@ import '../../../../core/services/photo_service.dart';
 import '../../../../data/models/photo.dart';
 import 'photo_metadata_review_page.dart';
 import '../widgets/photo_import_collapsible_section.dart';
+import '../widgets/photo_import_critical_failure_dialog.dart';
 import '../widgets/photo_import_progress_card.dart';
 
 enum _SmartPhotoFilter { all, withLocation, footprintReady, recentTravel }
@@ -54,7 +55,6 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage>
   double _panZoomStartTileExtent = _standardPhotoTileExtent;
   final _localImportService = const LocalImageImportService();
   final _metadataResolver = const PhotoImportMetadataResolver();
-  final _photoStorage = const ImportedPhotoStorageService();
   bool _loading = true;
   bool _loadingMore = false;
   bool _hasMoreAssets = false;
@@ -63,6 +63,7 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage>
   bool _systemImporting = false;
   PhotoImportProgress? _systemImportProgress;
   PhotoImportProgress? _localPreparationProgress;
+  PrivatePhotoImportException? _criticalImportFailure;
   bool _excludeScreenshots = false;
   _SmartPhotoFilter _smartFilter = _SmartPhotoFilter.all;
   int? _selectedYear;
@@ -361,6 +362,14 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage>
   }
 
   Future<void> _import() async {
+    final previousCriticalFailure = _criticalImportFailure;
+    if (previousCriticalFailure != null) {
+      await showPhotoImportCriticalFailureDialog(
+        context,
+        previousCriticalFailure,
+      );
+      return;
+    }
     if (_systemImporting) {
       ScaffoldMessenger.of(
         context,
@@ -379,12 +388,14 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage>
       );
     });
     final repo = ref.read(photoRepositoryProvider);
+    final persistence = ref.read(privatePhotoImportServiceProvider);
     var imported = 0;
     var duplicates = 0;
     var missingGps = 0;
     var missingTakenAt = 0;
     final failures = <PhotoImportFailure>[];
     final importedPhotoIds = <String>[];
+    PrivatePhotoImportException? criticalFailure;
 
     try {
       for (var index = 0; index < selectedIds.length; index++) {
@@ -475,44 +486,31 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage>
           fileName,
         );
         try {
-          final stat = await file.stat();
-          final contentHash = await _photoStorage
-              .contentHashForFile(file)
-              .timeout(const Duration(seconds: 60));
-          final duplicate = repo.findDuplicate(
-            assetId: id,
-            contentHash: contentHash,
-            fileSize: stat.size,
-            takenAt: metadata.takenAt,
-            width: metadata.width,
-            height: metadata.height,
-          );
-          if (duplicate != null) {
-            duplicates++;
-            continue;
-          }
-
           _setSystemProgress(
             index + 1,
             selectedIds.length,
             PhotoImportStage.copyingPrivateFile,
             fileName,
           );
-          final storedPath = await _photoStorage.importFile(
-            file,
-            preferredFileName: fileName,
-          );
-
           _setSystemProgress(
             index + 1,
             selectedIds.length,
             PhotoImportStage.savingPhoto,
             fileName,
           );
-          final photo = await repo.create(
-            Photo(
+          final result = await persistence.importFile(
+            source: file,
+            preferredFileName: fileName,
+            photoRepository: repo,
+            duplicateQuery: PrivatePhotoDuplicateQuery(
+              assetId: id,
+              takenAt: metadata.takenAt,
+              width: metadata.width,
+              height: metadata.height,
+            ),
+            buildPhoto: (facts) => Photo(
               id: '',
-              path: storedPath,
+              path: facts.storedPath,
               lat: metadata.lat,
               lng: metadata.lng,
               takenAt: metadata.takenAt,
@@ -523,15 +521,36 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage>
                   metadata.hasGps ? PhotoLocationSource.systemAsset : null,
               assetId: id,
               originalFileName: fileName,
-              fileSize: stat.size,
-              contentHash: contentHash,
+              fileSize: facts.fileSize,
+              contentHash: facts.contentHash,
               importedAt: DateTime.now(),
             ),
           );
+          if (result.isDuplicate) {
+            duplicates++;
+            continue;
+          }
+          final photo = result.photo!;
           imported++;
           importedPhotoIds.add(photo.id);
           if (!photo.hasGps) missingGps++;
           if (photo.takenAt == null) missingTakenAt++;
+        } on PrivatePhotoImportException catch (error) {
+          if (error.isCriticalConsistencyFailure) {
+            criticalFailure = error;
+            if (mounted) {
+              setState(() => _criticalImportFailure = error);
+            }
+            break;
+          }
+          failures.add(
+            PhotoImportFailure(
+              fileName: fileName,
+              reason: error.residualPath == null
+                  ? '照片保存失败，已回滚新私有文件'
+                  : '照片保存失败，且私有文件清理失败：${error.residualPath}',
+            ),
+          );
         } on FileSystemException {
           failures.add(
             PhotoImportFailure(
@@ -563,6 +582,10 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage>
     }
 
     if (!mounted) return;
+    if (criticalFailure != null) {
+      await showPhotoImportCriticalFailureDialog(context, criticalFailure);
+      return;
+    }
     await showPhotoImportSummaryDialog(
       context,
       PhotoImportSummary(
@@ -763,7 +786,11 @@ class _PhotoImportPageState extends ConsumerState<PhotoImportPage>
           title: const Text('导入照片'),
           actions: [
             TextButton(
-              onPressed: _picked.isEmpty || _systemImporting ? null : _import,
+              onPressed: _picked.isEmpty ||
+                      _systemImporting ||
+                      _criticalImportFailure != null
+                  ? null
+                  : _import,
               child: _systemImporting
                   ? const Row(
                       mainAxisSize: MainAxisSize.min,

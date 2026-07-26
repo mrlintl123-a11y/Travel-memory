@@ -26,6 +26,8 @@ dependencies:
   path_provider: ^2.1.3
   shared_preferences: ^2.2.3
   file_selector: ^1.0.3
+  ffi: ^2.2.0
+  unorm_dart: ^0.3.2
 
   # 地图：当前使用开放在线底图；高德原生 SDK 后续专项接入。
   # 定位 / 权限

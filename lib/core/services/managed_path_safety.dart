@@ -110,4 +110,100 @@ class ManagedPathSafety {
     }
     return result;
   }
+
+  static Future<Directory> validateDirectChildDirectory({
+    required Directory applicationSupport,
+    required Directory? child,
+    required String requiredBaseName,
+    bool createIfMissing = false,
+    bool rejectLinksInTree = false,
+  }) async {
+    final support = await validateRealDirectory(applicationSupport);
+    if (!await support.exists()) {
+      throw FileSystemException(
+        'Application Support root must be an existing directory',
+        support.path,
+      );
+    }
+    final childPath = validatedRootPath(
+      child,
+      requiredBaseName: requiredBaseName,
+    );
+    ensureWithinRoot(support.path, childPath);
+    if (!p.equals(p.dirname(childPath), support.path)) {
+      throw FileSystemException(
+        '$requiredBaseName must be a direct child of Application Support',
+        childPath,
+      );
+    }
+    final validatedChild = await validateRealDirectory(
+      Directory(childPath),
+      requiredBaseName: requiredBaseName,
+      createIfMissing: createIfMissing,
+      rejectLinksInTree: rejectLinksInTree,
+    );
+    if (await validatedChild.exists()) {
+      final canonicalSupport = await support.resolveSymbolicLinks();
+      final canonicalChild = await validatedChild.resolveSymbolicLinks();
+      if (!p.equals(p.dirname(canonicalChild), canonicalSupport) ||
+          p.basename(canonicalChild) != requiredBaseName) {
+        throw FileSystemException(
+          '$requiredBaseName canonical path escaped Application Support',
+          childPath,
+        );
+      }
+    }
+    return validatedChild;
+  }
+
+  static Future<File> validateManagedFile({
+    required Directory root,
+    required File? file,
+  }) async {
+    final rootPath = validatedRootPath(root);
+    final rawPath = file?.path;
+    if (rawPath == null || rawPath.trim().isEmpty) {
+      throw FileSystemException(
+        'Managed file path cannot be null, empty, or whitespace',
+        rawPath,
+      );
+    }
+    if (!p.isAbsolute(rawPath)) {
+      throw FileSystemException(
+        'Managed file path must be absolute',
+        rawPath,
+      );
+    }
+    if (p.split(rawPath).any((segment) => segment == '.' || segment == '..')) {
+      throw FileSystemException(
+        'Managed file path cannot contain . or .. segments',
+        rawPath,
+      );
+    }
+    final normalized = p.normalize(rawPath);
+    ensureWithinRoot(rootPath, normalized);
+    final type = await FileSystemEntity.type(normalized, followLinks: false);
+    if (type == FileSystemEntityType.link) {
+      throw FileSystemException(
+        'Managed file cannot be a symbolic link',
+        normalized,
+      );
+    }
+    if (type == FileSystemEntityType.directory) {
+      throw FileSystemException(
+        'Managed photo path points to a directory',
+        normalized,
+      );
+    }
+    if (type != FileSystemEntityType.file) {
+      throw FileSystemException(
+        'Managed photo file does not exist',
+        normalized,
+      );
+    }
+    final canonicalRoot = await root.resolveSymbolicLinks();
+    final canonicalFile = await File(normalized).resolveSymbolicLinks();
+    ensureWithinRoot(canonicalRoot, canonicalFile);
+    return File(canonicalFile);
+  }
 }

@@ -21,6 +21,7 @@ void main() {
     tempDirectory = await Directory.systemTemp.createTemp('map_point_photo_');
     Hive.init(tempDirectory.path);
     await Future.wait([
+      Hive.openBox<dynamic>(StorageKeys.boxTrips),
       Hive.openBox<dynamic>(StorageKeys.boxFootprints),
       Hive.openBox<dynamic>(StorageKeys.boxPhotos),
     ]);

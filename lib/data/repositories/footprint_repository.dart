@@ -4,11 +4,20 @@ import '../../core/services/database_service.dart';
 import '../models/footprint.dart';
 import '../models/flexible_time.dart';
 import '../models/trip.dart';
+import 'relationship_mutation_store.dart';
 
 /// 足迹仓库
 class FootprintRepository {
-  FootprintRepository(this._db);
+  FootprintRepository(
+    this._db, {
+    RelationshipMutationHook? onRelationshipMutation,
+  }) : _relationships = RelationshipMutationStore(
+          _db,
+          onMutation: onRelationshipMutation,
+        );
+
   final DatabaseService _db;
+  final RelationshipMutationStore _relationships;
   static const _uuid = Uuid();
 
   List<Footprint> getAll() {
@@ -44,7 +53,7 @@ class FootprintRepository {
   }
 
   Future<Footprint> create(Footprint fp) async {
-    return _db.runBusinessWrite(() async {
+    return _db.runCompositeBusinessWrite(() async {
       final id = fp.id.isEmpty ? _uuid.v4() : fp.id;
       final newFp = Footprint(
         id: id,
@@ -79,50 +88,19 @@ class FootprintRepository {
         visitedMonth: fp.visitedMonth,
         visitedDay: fp.visitedDay,
       );
-      await _db.footprints.put(id, newFp.toJson());
-      return newFp;
+      return _relationships.putFootprint(newFp);
     });
   }
 
   Future<void> update(Footprint fp) async {
-    await _db.runBusinessWrite(
-      () => _db.footprints.put(fp.id, fp.toJson()),
+    await _db.runCompositeBusinessWrite(
+      () => _relationships.putFootprint(fp),
     );
   }
 
   Future<void> delete(String id) async {
-    await _db.runBusinessWrite(() => _delete(id));
-  }
-
-  Future<void> _delete(String id) async {
-    final footprint = getById(id);
-    final photoIds = footprint?.photoIds.toSet() ?? const <String>{};
-
-    for (final raw in _db.trips.values) {
-      final trip = Trip.fromJson(Map<String, dynamic>.from(raw as Map));
-      if (!trip.footprintIds.contains(id)) continue;
-      await _db.trips.put(
-        trip.id,
-        trip
-            .copyWith(
-              footprintIds:
-                  trip.footprintIds.where((item) => item != id).toList(),
-            )
-            .toJson(),
-      );
-    }
-
-    for (final raw in _db.photos.values) {
-      final data = Map<String, dynamic>.from(raw as Map);
-      final photoId = data['id'] as String?;
-      if (data['footprintId'] == id ||
-          (photoId != null && photoIds.contains(photoId))) {
-        data['footprintId'] = null;
-        data['tripId'] = null;
-        await _db.photos.put(data['id'] as String, data);
-      }
-    }
-
-    await _db.footprints.delete(id);
+    await _db.runCompositeBusinessWrite(
+      () => _relationships.deleteFootprint(id),
+    );
   }
 }

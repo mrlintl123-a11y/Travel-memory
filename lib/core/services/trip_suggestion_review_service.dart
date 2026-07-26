@@ -82,10 +82,6 @@ class TripSuggestionCommitService {
         footprintIds: confirmation.footprintIds,
       ),
     );
-    await tripRepository.addFootprints(
-      created.id,
-      confirmation.footprintIds,
-    );
     return tripRepository.getById(created.id) ?? created;
   }
 }

@@ -1,3 +1,4 @@
+import 'database_service.dart';
 import '../../data/models/footprint.dart';
 import '../../data/models/photo.dart';
 import '../../data/repositories/footprint_repository.dart';
@@ -18,7 +19,12 @@ List<Footprint> linkedFootprintsForPhoto(
 }
 
 class PhotoMetadataManagementService {
-  const PhotoMetadataManagementService();
+  const PhotoMetadataManagementService({DatabaseService? databaseService})
+      : _databaseService = databaseService;
+
+  final DatabaseService? _databaseService;
+
+  DatabaseService get _db => _databaseService ?? DatabaseService.instance;
 
   Future<void> saveMetadata({
     required Photo editedPhoto,
@@ -32,34 +38,36 @@ class PhotoMetadataManagementService {
       throw ArgumentError('A linked footprint requires valid coordinates.');
     }
 
-    await photoRepository.update(editedPhoto);
-    if (mode != LinkedPhotoUpdateMode.syncFootprints) return;
+    await _db.runCompositeBusinessWrite(() async {
+      await photoRepository.update(editedPhoto);
+      if (mode != LinkedPhotoUpdateMode.syncFootprints) return;
 
-    for (final footprint in linkedFootprints) {
-      await footprintRepository.update(
-        footprint.withPhotoMetadata(
-          lat: editedPhoto.lat!,
-          lng: editedPhoto.lng!,
-          locationName: editedPhoto.locationName ?? editedPhoto.note,
-          locationAddress: editedPhoto.locationAddress,
-          city: editedPhoto.locationCity,
-          region: editedPhoto.locationRegion,
-          country: editedPhoto.locationCountry,
-          countryCode: editedPhoto.locationCountryCode,
-          administrativeArea: editedPhoto.locationAdministrativeArea,
-          subAdministrativeArea: editedPhoto.locationSubAdministrativeArea,
-          district: editedPhoto.locationDistrict,
-          nearbyCityName: editedPhoto.nearbyCityName,
-          nearbyCityDistanceKm: editedPhoto.nearbyCityDistanceKm,
-          locationSource: editedPhoto.locationSource,
-          geocodingStatus: editedPhoto.geocodingStatus,
-          geocodedAt: editedPhoto.geocodedAt,
-          geocodingProvider: editedPhoto.geocodingProvider,
-          coordinateSystem: editedPhoto.coordinateSystem,
-          visitTime: editedPhoto.captureTime,
-        ),
-      );
-    }
+      for (final footprint in linkedFootprints) {
+        await footprintRepository.update(
+          footprint.withPhotoMetadata(
+            lat: editedPhoto.lat!,
+            lng: editedPhoto.lng!,
+            locationName: editedPhoto.locationName ?? editedPhoto.note,
+            locationAddress: editedPhoto.locationAddress,
+            city: editedPhoto.locationCity,
+            region: editedPhoto.locationRegion,
+            country: editedPhoto.locationCountry,
+            countryCode: editedPhoto.locationCountryCode,
+            administrativeArea: editedPhoto.locationAdministrativeArea,
+            subAdministrativeArea: editedPhoto.locationSubAdministrativeArea,
+            district: editedPhoto.locationDistrict,
+            nearbyCityName: editedPhoto.nearbyCityName,
+            nearbyCityDistanceKm: editedPhoto.nearbyCityDistanceKm,
+            locationSource: editedPhoto.locationSource,
+            geocodingStatus: editedPhoto.geocodingStatus,
+            geocodedAt: editedPhoto.geocodedAt,
+            geocodingProvider: editedPhoto.geocodingProvider,
+            coordinateSystem: editedPhoto.coordinateSystem,
+            visitTime: editedPhoto.captureTime,
+          ),
+        );
+      }
+    });
   }
 
   Future<Footprint> generateFootprint({
@@ -76,39 +84,40 @@ class PhotoMetadataManagementService {
             ? photo.note!.trim()
             : '照片足迹';
     final time = photo.captureTime;
-    final footprint = await footprintRepository.create(
-      Footprint(
-        id: '',
-        name: name,
-        lat: photo.lat!,
-        lng: photo.lng!,
-        address: photo.locationAddress,
-        placeName: photo.locationName,
-        city: photo.locationCity,
-        region: photo.locationRegion,
-        country: photo.locationCountry,
-        countryCode: photo.locationCountryCode,
-        administrativeArea: photo.locationAdministrativeArea,
-        subAdministrativeArea: photo.locationSubAdministrativeArea,
-        district: photo.locationDistrict,
-        nearbyCityName: photo.nearbyCityName,
-        nearbyCityDistanceKm: photo.nearbyCityDistanceKm,
-        locationSource: photo.locationSource,
-        geocodingStatus: photo.geocodingStatus,
-        geocodedAt: photo.geocodedAt,
-        geocodingProvider: photo.geocodingProvider,
-        coordinateSystem: photo.coordinateSystem,
-        type: FootprintType.attraction,
-        note: '由旅行照片生成',
-        photoIds: [photo.id],
-        visitedAt: time.exact,
-        timePrecision: time.precision,
-        visitedYear: time.year,
-        visitedMonth: time.month,
-        visitedDay: time.day,
-      ),
-    );
-    await photoRepository.update(photo.copyWith(footprintId: footprint.id));
-    return footprint;
+    return _db.runCompositeBusinessWrite(() async {
+      await photoRepository.update(photo);
+      return footprintRepository.create(
+        Footprint(
+          id: '',
+          name: name,
+          lat: photo.lat!,
+          lng: photo.lng!,
+          address: photo.locationAddress,
+          placeName: photo.locationName,
+          city: photo.locationCity,
+          region: photo.locationRegion,
+          country: photo.locationCountry,
+          countryCode: photo.locationCountryCode,
+          administrativeArea: photo.locationAdministrativeArea,
+          subAdministrativeArea: photo.locationSubAdministrativeArea,
+          district: photo.locationDistrict,
+          nearbyCityName: photo.nearbyCityName,
+          nearbyCityDistanceKm: photo.nearbyCityDistanceKm,
+          locationSource: photo.locationSource,
+          geocodingStatus: photo.geocodingStatus,
+          geocodedAt: photo.geocodedAt,
+          geocodingProvider: photo.geocodingProvider,
+          coordinateSystem: photo.coordinateSystem,
+          type: FootprintType.attraction,
+          note: '由旅行照片生成',
+          photoIds: [photo.id],
+          visitedAt: time.exact,
+          timePrecision: time.precision,
+          visitedYear: time.year,
+          visitedMonth: time.month,
+          visitedDay: time.day,
+        ),
+      );
+    });
   }
 }

@@ -4,6 +4,7 @@ import '../../core/services/database_service.dart';
 import '../../core/services/imported_photo_storage_service.dart';
 import '../models/footprint.dart';
 import '../models/photo.dart';
+import 'relationship_mutation_store.dart';
 
 class PhotoDeletionImpact {
   const PhotoDeletionImpact({
@@ -15,15 +16,47 @@ class PhotoDeletionImpact {
   final Set<String> tripIds;
 }
 
+class PhotoQuarantineCompensationException implements Exception {
+  const PhotoQuarantineCompensationException(this.errors);
+
+  final List<Object> errors;
+
+  @override
+  String toString() =>
+      'PhotoQuarantineCompensationException: failed to restore quarantine: '
+      '$errors';
+}
+
+class PhotoQuarantineCleanupException implements Exception {
+  const PhotoQuarantineCleanupException({
+    required this.errors,
+    required this.residualPaths,
+  });
+
+  final List<Object> errors;
+  final List<String> residualPaths;
+
+  @override
+  String toString() => 'PhotoQuarantineCleanupException: record deletion '
+      'succeeded but managed quarantine cleanup failed: $errors; '
+      'residual=$residualPaths';
+}
+
 /// 照片仓库
 class PhotoRepository {
   PhotoRepository(
     this._db, {
     ImportedPhotoStorageService photoStorage =
         const ImportedPhotoStorageService(),
-  }) : _photoStorage = photoStorage;
+    RelationshipMutationHook? onRelationshipMutation,
+  })  : _photoStorage = photoStorage,
+        _relationships = RelationshipMutationStore(
+          _db,
+          onMutation: onRelationshipMutation,
+        );
   final DatabaseService _db;
   final ImportedPhotoStorageService _photoStorage;
+  final RelationshipMutationStore _relationships;
   static const _uuid = Uuid();
 
   List<Photo> getAll() {
@@ -46,7 +79,7 @@ class PhotoRepository {
   List<Photo> getGpsPhotos() => getAll().where((p) => p.hasGps).toList();
 
   Future<Photo> create(Photo photo) async {
-    return _db.runBusinessWrite(() async {
+    return _db.runCompositeBusinessWrite(() async {
       final id = photo.id.isEmpty ? _uuid.v4() : photo.id;
       final newPhoto = Photo(
         id: id,
@@ -89,14 +122,19 @@ class PhotoRepository {
         takenMonth: photo.takenMonth,
         takenDay: photo.takenDay,
       );
-      await _db.photos.put(id, newPhoto.toJson());
-      return newPhoto;
+      return _relationships.putPhoto(newPhoto);
     });
   }
 
   Future<void> update(Photo photo) async {
-    await _db.runBusinessWrite(
-      () => _db.photos.put(photo.id, photo.toJson()),
+    await _db.runCompositeBusinessWrite(
+      () => _relationships.putPhoto(photo),
+    );
+  }
+
+  Future<Photo> moveToFootprint(String photoId, String? footprintId) {
+    return _db.runCompositeBusinessWrite(
+      () => _relationships.movePhoto(photoId, footprintId),
     );
   }
 
@@ -178,41 +216,77 @@ class PhotoRepository {
   }
 
   Future<void> delete(String id) async {
-    await _db.runBusinessWrite(() => _delete(id));
-  }
-
-  Future<void> _delete(String id) async {
-    final photo = getById(id);
-    for (final raw in _db.footprints.values) {
-      final footprint = Footprint.fromJson(
-        Map<String, dynamic>.from(raw as Map),
-      );
-      if (!footprint.photoIds.contains(id)) continue;
-      await _db.footprints.put(
-        footprint.id,
-        footprint
-            .copyWith(
-              photoIds:
-                  footprint.photoIds.where((photoId) => photoId != id).toList(),
-            )
-            .toJson(),
-      );
-    }
-    await _db.photos.delete(id);
-    if (photo != null) {
-      await _photoStorage.deletePrivateCopyIfUnreferenced(
-        photo.path,
-        referencedPaths: getAll().map((item) => item.path),
-      );
-    }
+    await _deleteRecords({id});
   }
 
   Future<void> deleteMany(Iterable<String> ids) async {
-    await _db.runBusinessWrite(() async {
-      for (final id in ids) {
-        await _delete(id);
+    await _deleteRecords(ids.toSet());
+  }
+
+  Future<void> _deleteRecords(Set<String> ids) async {
+    final quarantined = <QuarantinedPhotoCopy>[];
+    final operationId = _uuid.v4();
+    await _db.runCompositeBusinessWrite(
+      () async {
+        final deleting = [
+          for (final id in ids)
+            if (getById(id) case final photo?) photo,
+        ];
+        final remainingPaths = getAll()
+            .where((photo) => !ids.contains(photo.id))
+            .map((photo) => photo.path)
+            .toList();
+        final handledIdentities = <String>{};
+        for (final photo in deleting) {
+          final identityKey =
+              await _photoStorage.canonicalIdentityKey(photo.path);
+          if (identityKey == null || !handledIdentities.add(identityKey)) {
+            continue;
+          }
+          final item = await _photoStorage.quarantineIfLastReference(
+            photo.path,
+            remainingReferencedPaths: remainingPaths,
+            operationId: operationId,
+          );
+          if (item != null) quarantined.add(item);
+        }
+        for (final id in ids) {
+          await _relationships.deletePhotoRecord(id);
+        }
+      },
+      beforeHiveCompensation: () async {
+        final errors = <Object>[];
+        for (final item in quarantined.reversed) {
+          try {
+            await _photoStorage.restoreQuarantinedCopy(item);
+          } catch (error) {
+            errors.add(error);
+          }
+        }
+        if (errors.isNotEmpty) {
+          throw PhotoQuarantineCompensationException(
+            List.unmodifiable(errors),
+          );
+        }
+      },
+    );
+
+    final cleanupErrors = <Object>[];
+    final residualPaths = <String>[];
+    for (final item in quarantined) {
+      try {
+        await _photoStorage.discardQuarantinedCopy(item);
+      } catch (error) {
+        cleanupErrors.add(error);
+        residualPaths.add(item.quarantinePath);
       }
-    });
+    }
+    if (cleanupErrors.isNotEmpty) {
+      throw PhotoQuarantineCleanupException(
+        errors: List.unmodifiable(cleanupErrors),
+        residualPaths: List.unmodifiable(residualPaths),
+      );
+    }
   }
 
   String? _normalized(String? value) {

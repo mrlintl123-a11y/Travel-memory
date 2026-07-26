@@ -15,6 +15,7 @@ import 'package:travel_mate/core/services/data_reset_file_system.dart';
 import 'package:travel_mate/core/services/data_reset_service.dart';
 import 'package:travel_mate/core/services/database_service.dart';
 import 'package:travel_mate/core/services/migration_service.dart';
+import 'package:travel_mate/core/services/managed_operation_lease_registry.dart';
 import 'package:travel_mate/core/services/restore_execution_service.dart';
 import 'package:travel_mate/core/services/restore_preview.dart';
 import 'package:travel_mate/data/models/trip.dart';
@@ -330,6 +331,59 @@ void main() {
         ),
         MigrationStatus.completed.storedValue,
       );
+    },
+  );
+
+  test(
+    'active Restore Preview lease rejects Reset before any destructive step',
+    () async {
+      await boxes[StorageKeys.boxTrips]!.put('keep-trip', {
+        'id': 'keep-trip',
+      });
+      final operationsRoot = await Directory(
+        p.join(supportDirectory.path, 'restore_operations'),
+      ).create(recursive: true);
+      final operation = await Directory(
+        p.join(operationsRoot.path, 'preview-session'),
+      ).create();
+      final managedBackup = File(
+        p.join(operation.path, 'selected_backup.travelmate-backup'),
+      );
+      await managedBackup.writeAsBytes([1, 2, 3], flush: true);
+      final registry = ManagedOperationLeaseRegistry();
+      final lease = registry.acquire(
+        type: ManagedOperationType.restoreOperation,
+        operationId: 'preview-session',
+        managedRoot: operationsRoot.path,
+        managedPath: operation.path,
+      );
+      final reset = DataResetService(
+        stores: [
+          for (final name in StorageKeys.managedBoxNames)
+            HiveDataResetStore(name, boxes[name]!),
+        ],
+        fileSystem: DefaultDataResetFileSystem(
+          applicationSupportDirectoryResolver: () async => supportDirectory,
+          temporaryDirectoryResolver: () async => temporaryDirectory,
+          cacheDirectoryResolver: () async => cacheDirectory,
+        ),
+        businessWrites: BusinessWriteCoordinator(),
+        managedOperations: registry,
+        schemaStateInitializer: () async {},
+      );
+
+      final result = await reset.reset(preview: await reset.preview());
+
+      expect(result.isSuccess, isFalse);
+      expect(result.successfulItemCount, 0);
+      expect(
+        result.failures.single.stage,
+        DataResetFailureStage.activeOperations,
+      );
+      expect(boxes[StorageKeys.boxTrips]!.containsKey('keep-trip'), isTrue);
+      expect(await managedBackup.readAsBytes(), [1, 2, 3]);
+
+      expect(lease.release(), isTrue);
     },
   );
 

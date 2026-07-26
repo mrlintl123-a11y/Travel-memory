@@ -15,7 +15,10 @@ import 'package:travel_mate/core/services/backup_service.dart';
 import 'package:travel_mate/core/services/business_write_coordinator.dart';
 import 'package:travel_mate/core/services/database_service.dart';
 import 'package:travel_mate/core/services/migration_service.dart';
+import 'package:travel_mate/core/services/managed_operation_lease_registry.dart';
 import 'package:travel_mate/core/services/restore_execution_service.dart';
+import 'package:travel_mate/core/services/restore_preview.dart';
+import 'package:travel_mate/core/services/secure_managed_file.dart';
 import 'package:travel_mate/data/models/footprint.dart';
 import 'package:travel_mate/data/models/guide.dart';
 import 'package:travel_mate/data/models/photo.dart';
@@ -40,7 +43,7 @@ void main() {
       p.join(root.path, 'support'),
     ).create(recursive: true);
     targetPhotosDirectory = await Directory(
-      p.join(root.path, 'target_photos'),
+      p.join(root.path, 'target_support', 'imported_photos'),
     ).create(recursive: true);
     outputDirectory = await Directory(
       p.join(root.path, 'backups'),
@@ -346,7 +349,7 @@ void main() {
     final archive = ZipDecoder().decodeBytes(await backup.readAsBytes());
     final trips = archive.find('data/trips.json')!.readBytes()!;
     archive.add(ArchiveFile.bytes('data/trips.json', [...trips, 0x20]));
-    await backup.writeAsBytes(ZipEncoder().encodeBytes(archive));
+    await backup.writeAsBytes(_encodeStoredArchive(archive));
     await _seedLiveState(boxes, supportDirectory: supportDirectory);
 
     final result = await _service(
@@ -673,18 +676,17 @@ void main() {
   });
 
   test('photo content checksum mismatch is rejected before mutation', () async {
-    final targetPhoto = File(p.join(targetPhotosDirectory.path, 'wrong.jpg'));
-    await targetPhoto.writeAsBytes([1, 3, 5, 7]);
-    final backup = await _createTargetBackup(
-      outputDirectory: outputDirectory,
-      targetPhotosDirectory: targetPhotosDirectory,
-      boxes: boxes,
+    final backup = await _writeFixtureBackup(
+      outputDirectory,
       photos: {
         'photo-new': {
           'id': 'photo-new',
-          'path': targetPhoto.path,
+          'path': 'photos/wrong.jpg',
           'contentHash': List.filled(64, '0').join(),
         },
+      },
+      privatePhotos: const {
+        'photos/wrong.jpg': [1, 3, 5, 7],
       },
     );
     await _seedLiveState(boxes, supportDirectory: supportDirectory);
@@ -967,6 +969,133 @@ void main() {
     suspension.release();
     expect(await coordinator.run(() async => 3), 3);
   });
+
+  test(
+    'prepared Preview and Execution use one managed archive copy',
+    () async {
+      final preparedPhoto = File(
+        p.join(targetPhotosDirectory.path, 'prepared', 'photo.jpg'),
+      );
+      await preparedPhoto.parent.create(recursive: true);
+      final preparedPhotoBytes = [0xff, 0xd8, 4, 5, 6, 0xff, 0xd9];
+      await preparedPhoto.writeAsBytes(preparedPhotoBytes, flush: true);
+      final backup = await _createTargetBackup(
+        outputDirectory: outputDirectory,
+        targetPhotosDirectory: targetPhotosDirectory,
+        boxes: boxes,
+        trips: {
+          'prepared-trip': {'id': 'prepared-trip'},
+        },
+        photos: {
+          'prepared-photo': {
+            'id': 'prepared-photo',
+            'path': preparedPhoto.path,
+            'contentHash': sha256.convert(preparedPhotoBytes).toString(),
+          },
+        },
+      );
+      final documents = await Directory(
+        p.join(externalDirectory.path, 'Documents'),
+      ).create();
+      final documentsBackup = await backup.rename(
+        p.join(documents.path, p.basename(backup.path)),
+      );
+      final sourceHash =
+          sha256.convert(await documentsBackup.readAsBytes()).toString();
+      final sourceStat = await documentsBackup.stat();
+      await _seedLiveState(boxes, supportDirectory: supportDirectory);
+      final operations = ManagedOperationLeaseRegistry();
+      final hooks = SecureFileSyscallTestHooks()
+        ..deniedOpenPaths[documents.path] = 1;
+      final session = await RestorePreviewService(
+        applicationSupportDirectoryResolver: () async => supportDirectory,
+        businessWrites: BusinessWriteCoordinator(),
+        managedOperations: operations,
+        secureFiles: SecureManagedFileAccess(testHooks: hooks),
+        operationIdFactory: () => 'prepared-restore',
+      ).prepareSelectedLeaf(documentsBackup);
+      final managedPath = session.managedBackup.path;
+
+      final result = await _service(
+        boxes,
+        supportDirectory: supportDirectory,
+      ).restorePrepared(session);
+
+      expect(result.isSuccess, isTrue, reason: result.errorDescription);
+      expect(
+        boxes[StorageKeys.boxTrips]!.containsKey('prepared-trip'),
+        isTrue,
+      );
+      final restoredPhoto = Map<String, dynamic>.from(
+        boxes[StorageKeys.boxPhotos]!.get('prepared-photo') as Map,
+      );
+      expect(
+        await File(restoredPhoto['path'] as String).readAsBytes(),
+        preparedPhotoBytes,
+      );
+      expect(await File(managedPath).exists(), isFalse);
+      expect(operations.snapshotActiveOperations(), isEmpty);
+      expect(hooks.openedPaths, isNot(contains(documents.path)));
+      final after = await documentsBackup.stat();
+      expect(after.size, sourceStat.size);
+      expect(after.modified, sourceStat.modified);
+      expect(
+        sha256.convert(await documentsBackup.readAsBytes()).toString(),
+        sourceHash,
+      );
+    },
+    skip: !Platform.isMacOS,
+  );
+
+  test(
+    'prepared restore rejects managed archive mutation before Hive changes',
+    () async {
+      final backup = await _createTargetBackup(
+        outputDirectory: outputDirectory,
+        targetPhotosDirectory: targetPhotosDirectory,
+        boxes: boxes,
+        trips: {
+          'untrusted-trip': {'id': 'untrusted-trip'},
+        },
+      );
+      await _seedLiveState(boxes, supportDirectory: supportDirectory);
+      final before = await _captureRestoreDataState(
+        boxes,
+        supportDirectory: supportDirectory,
+      );
+      final operations = ManagedOperationLeaseRegistry();
+      final session = await RestorePreviewService(
+        applicationSupportDirectoryResolver: () async => supportDirectory,
+        businessWrites: BusinessWriteCoordinator(),
+        managedOperations: operations,
+        operationIdFactory: () => 'mutated-prepared-restore',
+      ).prepareSelectedLeaf(backup);
+      await session.managedBackup.writeAsBytes(
+        [0],
+        mode: FileMode.append,
+        flush: true,
+      );
+
+      final result = await _service(
+        boxes,
+        supportDirectory: supportDirectory,
+      ).restorePrepared(session);
+
+      expect(result.isSuccess, isFalse);
+      expect(result.failureStage, RestoreExecutionStage.validation);
+      expect(result.rollbackAttempted, isFalse);
+      expect(
+        await _captureRestoreDataState(
+          boxes,
+          supportDirectory: supportDirectory,
+        ),
+        before,
+      );
+      expect(operations.snapshotActiveOperations(), isEmpty);
+      expect(await session.operationDirectory.exists(), isFalse);
+    },
+    skip: !Platform.isMacOS,
+  );
 }
 
 RestoreExecutionService _service(
@@ -1044,6 +1173,8 @@ Future<File> _createTargetBackup({
     guidesBox: boxes[StorageKeys.boxGuides],
     settingsBox: boxes[StorageKeys.boxSettings],
     metadataBox: boxes[StorageKeys.boxMetadata],
+    applicationSupportDirectoryResolver: () async =>
+        targetPhotosDirectory.parent,
     importedPhotosDirectoryResolver: () async => targetPhotosDirectory,
     clock: () => DateTime.utc(2026, 7, 15, 8, 30),
   ).createBackup(destination: file, appVersion: '0.1.1+2');
@@ -1163,8 +1294,15 @@ Future<File> _writeFixtureBackup(
       'fixture-${DateTime.now().microsecondsSinceEpoch}.travelmate-backup',
     ),
   );
-  await file.writeAsBytes(ZipEncoder().encodeBytes(archive), flush: true);
+  await file.writeAsBytes(_encodeStoredArchive(archive), flush: true);
   return file;
+}
+
+List<int> _encodeStoredArchive(Archive archive) {
+  for (final entry in archive) {
+    entry.compression = CompressionType.none;
+  }
+  return ZipEncoder().encodeBytes(archive);
 }
 
 Uint8List _documentBytes(String box, Map<Object, Object?> entries) {

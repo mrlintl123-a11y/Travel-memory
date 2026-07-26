@@ -18,6 +18,7 @@ void main() {
     tempDir = await Directory.systemTemp.createTemp('photo_duplicates_');
     Hive.init(tempDir.path);
     await Future.wait([
+      Hive.openBox<dynamic>(StorageKeys.boxTrips),
       Hive.openBox<dynamic>(StorageKeys.boxFootprints),
       Hive.openBox<dynamic>(StorageKeys.boxPhotos),
     ]);
@@ -53,7 +54,6 @@ void main() {
         lat: 31.2304,
         lng: 121.4737,
         takenAt: DateTime(2024, 5, 6),
-        footprintId: 'footprint-1',
       ),
     );
 

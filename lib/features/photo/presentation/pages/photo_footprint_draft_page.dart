@@ -135,7 +135,6 @@ class _PhotoFootprintDraftPageState
         locationCountry: effectivePhoto.locationCountry,
         captureTime: effectivePhoto.captureTime,
       );
-      await photoRepo.update(readyPhoto);
       await _managementService.generateFootprint(
         photo: readyPhoto,
         photoRepository: photoRepo,
