@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:uuid/uuid.dart';
 
+import '../constants/app_constants.dart';
 import '../constants/storage_keys.dart';
 import 'backup_reader.dart';
 import 'backup_service.dart';
@@ -16,6 +17,8 @@ import 'database_service.dart';
 import 'managed_path_safety.dart';
 import 'migration_service.dart';
 import 'restore_integrity_checker.dart';
+import 'restore_preview.dart';
+import 'secure_managed_file.dart';
 
 enum RestoreExecutionStage {
   validation,
@@ -190,6 +193,7 @@ class RestoreExecutionService {
     RestoreHiveBoxWriteHook? afterHiveBoxWrite,
     RestoreFaultHook? duringPhotoSwap,
     RestoreFaultHook? afterHiveRollback,
+    SecureManagedFileAccess secureFiles = const SecureManagedFileAccess(),
     DateTime Function()? clock,
   })  : _boxes = boxes ?? _defaultBoxes(),
         _reader = reader,
@@ -206,6 +210,7 @@ class RestoreExecutionService {
         _afterHiveBoxWrite = afterHiveBoxWrite,
         _duringPhotoSwap = duringPhotoSwap,
         _afterHiveRollback = afterHiveRollback,
+        _secureFiles = secureFiles,
         _clock = clock ?? DateTime.now {
     for (final name in _restoredBoxNames) {
       if (!_boxes.containsKey(name)) {
@@ -219,7 +224,6 @@ class RestoreExecutionService {
   static const String stagedBackupFileName =
       'incoming${BackupService.fileExtension}';
   static const String stagedPhotosDirectoryName = 'staged_imported_photos';
-  static const String _appVersion = '0.1.1+2';
   static const Uuid _uuid = Uuid();
 
   final Map<String, Box<dynamic>> _boxes;
@@ -234,11 +238,52 @@ class RestoreExecutionService {
   final RestoreHiveBoxWriteHook? _afterHiveBoxWrite;
   final RestoreFaultHook? _duringPhotoSwap;
   final RestoreFaultHook? _afterHiveRollback;
+  final SecureManagedFileAccess _secureFiles;
   final DateTime Function() _clock;
 
   bool _restoreInProgress = false;
 
-  Future<RestoreExecutionResult> restore(File selectedBackup) async {
+  Future<RestoreExecutionResult> restore(File selectedBackup) =>
+      _restore(selectedBackup);
+
+  Future<RestoreExecutionResult> restorePrepared(
+    RestorePreviewSession session,
+  ) async {
+    if (_restoreInProgress) {
+      Object error = StateError('A restore operation is already running.');
+      try {
+        await session.cancel();
+      } catch (cleanupError) {
+        error = StateError(
+          'A restore operation is already running, and the prepared '
+          'workspace cleanup failed: $cleanupError',
+        );
+      }
+      return RestoreExecutionResult.failure(
+        failureStage: RestoreExecutionStage.validation,
+        error: error,
+      );
+    }
+    if (!session.claimForExecution()) {
+      return RestoreExecutionResult.failure(
+        failureStage: RestoreExecutionStage.validation,
+        error: StateError('The prepared Restore session is no longer active.'),
+      );
+    }
+    try {
+      return await _restore(
+        session.managedBackup,
+        preparedSession: session,
+      );
+    } finally {
+      session.finishExecution();
+    }
+  }
+
+  Future<RestoreExecutionResult> _restore(
+    File selectedBackup, {
+    RestorePreviewSession? preparedSession,
+  }) async {
     if (_restoreInProgress) {
       return RestoreExecutionResult.failure(
         failureStage: RestoreExecutionStage.validation,
@@ -249,7 +294,7 @@ class RestoreExecutionService {
 
     RestoreExecutionStage currentStage = RestoreExecutionStage.validation;
     File? rollbackSnapshot;
-    Directory? operationDirectory;
+    Directory? operationDirectory = preparedSession?.operationDirectory;
     BusinessWriteSuspension? suspension;
     _LiveHiveSnapshot? liveHiveSnapshot;
     _PhotoDirectorySwap? photoSwap;
@@ -278,21 +323,37 @@ class RestoreExecutionService {
       );
       await _validateImportedPhotos(importedPhotos);
 
-      operationDirectory = await ManagedPathSafety.validateRealDirectory(
-        Directory(p.join(operationsRoot.path, _uuid.v4())),
-        createIfMissing: true,
-      );
-      ManagedPathSafety.ensureWithinRoot(
-        operationsRoot.path,
-        operationDirectory.path,
-      );
-      final stagedBackup = File(
-        p.join(operationDirectory.path, stagedBackupFileName),
-      );
-      await _stageSelectedBackup(selectedBackup, stagedBackup);
+      final File stagedBackup;
+      if (preparedSession == null) {
+        operationDirectory = await ManagedPathSafety.validateRealDirectory(
+          Directory(p.join(operationsRoot.path, _uuid.v4())),
+          createIfMissing: true,
+        );
+        ManagedPathSafety.ensureWithinRoot(
+          operationsRoot.path,
+          operationDirectory.path,
+        );
+        stagedBackup = File(
+          p.join(operationDirectory.path, stagedBackupFileName),
+        );
+        await _stageSelectedBackup(selectedBackup, stagedBackup);
+      } else {
+        operationDirectory = await _validatePreparedSession(
+          preparedSession,
+          operationsRoot: operationsRoot,
+        );
+        stagedBackup = preparedSession.managedBackup;
+      }
 
       await _enterStage(currentStage);
       final backup = await _reader.read(stagedBackup);
+      if (preparedSession != null &&
+          backup.manifest.checksum != preparedSession.manifestChecksum) {
+        throw const RestoreExecutionException(
+          stage: RestoreExecutionStage.validation,
+          message: 'Prepared backup manifest identity changed after Preview.',
+        );
+      }
 
       currentStage = RestoreExecutionStage.diskCapacity;
       await _enterStage(currentStage);
@@ -350,12 +411,16 @@ class RestoreExecutionService {
             guidesBox: _boxes[StorageKeys.boxGuides],
             settingsBox: _boxes[StorageKeys.boxSettings],
             metadataBox: _boxes[StorageKeys.boxMetadata],
+            applicationSupportDirectoryResolver: () async => support,
             importedPhotosDirectoryResolver: () async => importedPhotos,
+            businessWrites: _businessWrites,
+            coordinateBusinessWrites: false,
+            allowMissingPrivatePhotoContentHashForRollback: true,
             clock: _clock,
           );
       await rollbackService.createBackup(
         destination: rollbackSnapshot,
-        appVersion: _appVersion,
+        appVersion: AppConstants.appVersion,
       );
 
       currentStage = RestoreExecutionStage.writeSuspension;
@@ -499,6 +564,55 @@ class RestoreExecutionService {
     );
   }
 
+  Future<Directory> _validatePreparedSession(
+    RestorePreviewSession session, {
+    required Directory operationsRoot,
+  }) async {
+    if (!session.isActive) {
+      throw const RestoreExecutionException(
+        stage: RestoreExecutionStage.validation,
+        message: 'Prepared Restore operation lease is no longer active.',
+      );
+    }
+    final expectedDirectory = p.join(operationsRoot.path, session.operationId);
+    if (!p.equals(session.operationDirectory.path, expectedDirectory) ||
+        !p.equals(
+          session.managedBackup.path,
+          p.join(
+            expectedDirectory,
+            RestorePreviewService.managedBackupFileName,
+          ),
+        )) {
+      throw const RestoreExecutionException(
+        stage: RestoreExecutionStage.validation,
+        message: 'Prepared Restore workspace path is invalid.',
+      );
+    }
+    final operationDirectory = await ManagedPathSafety.validateRealDirectory(
+      session.operationDirectory,
+      createIfMissing: false,
+      rejectLinksInTree: true,
+    );
+    ManagedPathSafety.ensureWithinRoot(
+      operationsRoot.path,
+      operationDirectory.path,
+    );
+    final current = await _secureFiles.inspectManaged(
+      root: operationsRoot,
+      file: session.managedBackup,
+      rejectHardLinks: true,
+    );
+    if (!current.sameVersion(session.managedIdentity) ||
+        current.linkCount != session.managedIdentity.linkCount ||
+        current.sha256Value != session.managedIdentity.sha256Value) {
+      throw const RestoreExecutionException(
+        stage: RestoreExecutionStage.validation,
+        message: 'Managed backup changed after Restore Preview.',
+      );
+    }
+    return operationDirectory;
+  }
+
   Future<void> _stageSelectedBackup(File source, File destination) async {
     if (!source.path.endsWith(BackupReader.fileExtension)) {
       throw const RestoreExecutionException(
@@ -537,52 +651,59 @@ class RestoreExecutionService {
     Directory destinationRoot,
   ) async {
     await destinationRoot.create();
-    final archive = ZipDecoder().decodeBytes(
-      await backupFile.readAsBytes(),
-      verify: true,
-    );
+    final input = InputFileStream(backupFile.path);
+    final archive = ZipDecoder().decodeStream(input);
     final digests = <String, String>{};
-    for (final privatePhoto in backup.privatePhotos) {
-      final archiveFile = archive.find(privatePhoto.path);
-      final bytes = archiveFile?.readBytes();
-      if (archiveFile == null || bytes == null || !archiveFile.isFile) {
-        throw RestoreExecutionException(
-          stage: RestoreExecutionStage.photoStaging,
-          message: 'Private photo is missing: ${privatePhoto.path}',
+    try {
+      for (final privatePhoto in backup.privatePhotos) {
+        final archiveFile = archive.find(privatePhoto.path);
+        if (archiveFile == null || !archiveFile.isFile) {
+          throw RestoreExecutionException(
+            stage: RestoreExecutionStage.photoStaging,
+            message: 'Private photo is missing: ${privatePhoto.path}',
+          );
+        }
+        final relativeSegments = privatePhoto.path.split('/').skip(1).toList();
+        if (relativeSegments.isEmpty) {
+          throw const RestoreExecutionException(
+            stage: RestoreExecutionStage.photoStaging,
+            message: 'Invalid private photo path.',
+          );
+        }
+        final destination = File(
+          p.joinAll([destinationRoot.path, ...relativeSegments]),
         );
-      }
-      final relativeSegments = privatePhoto.path.split('/').skip(1).toList();
-      if (relativeSegments.isEmpty) {
-        throw const RestoreExecutionException(
-          stage: RestoreExecutionStage.photoStaging,
-          message: 'Invalid private photo path.',
+        ManagedPathSafety.ensureWithinRoot(
+          destinationRoot.path,
+          destination.path,
         );
+        await destination.parent.create(recursive: true);
+        if (await destination.exists()) {
+          throw RestoreExecutionException(
+            stage: RestoreExecutionStage.photoStaging,
+            message: 'Duplicate private photo path: ${privatePhoto.path}',
+          );
+        }
+        final output = OutputFileStream(destination.path);
+        try {
+          archiveFile.writeContent(output);
+        } finally {
+          await output.close();
+        }
+        final actualDigest = await sha256.bind(destination.openRead()).first;
+        if (await destination.length() != privatePhoto.sizeBytes) {
+          throw RestoreExecutionException(
+            stage: RestoreExecutionStage.photoStaging,
+            message: 'Private photo size mismatch: ${privatePhoto.path}',
+          );
+        }
+        digests[privatePhoto.path] = actualDigest.toString();
       }
-      final destination = File(
-        p.joinAll([destinationRoot.path, ...relativeSegments]),
-      );
-      ManagedPathSafety.ensureWithinRoot(
-        destinationRoot.path,
-        destination.path,
-      );
-      await destination.parent.create(recursive: true);
-      if (await destination.exists()) {
-        throw RestoreExecutionException(
-          stage: RestoreExecutionStage.photoStaging,
-          message: 'Duplicate private photo path: ${privatePhoto.path}',
-        );
+    } finally {
+      for (final entry in archive) {
+        await entry.close();
       }
-      final expectedDigest = sha256.convert(bytes).toString();
-      await destination.writeAsBytes(bytes, flush: true);
-      final actualDigest = await sha256.bind(destination.openRead()).first;
-      if (actualDigest.toString() != expectedDigest ||
-          await destination.length() != privatePhoto.sizeBytes) {
-        throw RestoreExecutionException(
-          stage: RestoreExecutionStage.photoStaging,
-          message: 'Private photo checksum mismatch: ${privatePhoto.path}',
-        );
-      }
-      digests[privatePhoto.path] = expectedDigest;
+      await input.close();
     }
     return Map.unmodifiable(digests);
   }

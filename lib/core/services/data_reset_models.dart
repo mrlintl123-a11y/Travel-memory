@@ -1,4 +1,5 @@
 enum DataResetFailureStage {
+  activeOperations,
   rollbackPreparation,
   hiveBox,
   privatePhotos,
@@ -8,6 +9,8 @@ enum DataResetFailureStage {
   restoreOperationArtifacts,
   restoreSnapshots,
   restoreSnapshotArtifacts,
+  backupOperations,
+  photoDeleteQuarantine,
   temporaryFiles,
   appCache,
   schemaReinitialization,
@@ -16,6 +19,7 @@ enum DataResetFailureStage {
 
 extension DataResetFailureStageText on DataResetFailureStage {
   String get label => switch (this) {
+        DataResetFailureStage.activeOperations => '活跃文件操作',
         DataResetFailureStage.rollbackPreparation => '回滚准备',
         DataResetFailureStage.hiveBox => '本地数据库',
         DataResetFailureStage.privatePhotos => '私有照片',
@@ -27,6 +31,9 @@ extension DataResetFailureStageText on DataResetFailureStage {
         DataResetFailureStage.restoreSnapshots => 'Rollback snapshot archive',
         DataResetFailureStage.restoreSnapshotArtifacts =>
           'Snapshot cleanup artifact',
+        DataResetFailureStage.backupOperations => 'Backup staging operation',
+        DataResetFailureStage.photoDeleteQuarantine =>
+          'Photo delete quarantine',
         DataResetFailureStage.temporaryFiles => '临时文件',
         DataResetFailureStage.appCache => 'App 缓存',
         DataResetFailureStage.schemaReinitialization => 'Schema 元数据',
@@ -63,6 +70,10 @@ class DataResetFileSystemPreview {
     required this.restoreSnapshotArtifactSizeBytes,
     required this.temporaryEntryCount,
     required this.cacheEntryCount,
+    this.backupOperationArtifactCount = 0,
+    this.backupOperationArtifactSizeBytes = 0,
+    this.quarantineFileCount = 0,
+    this.quarantineSizeBytes = 0,
   });
 
   static const empty = DataResetFileSystemPreview(
@@ -81,6 +92,10 @@ class DataResetFileSystemPreview {
     restoreSnapshotArtifactSizeBytes: 0,
     temporaryEntryCount: 0,
     cacheEntryCount: 0,
+    backupOperationArtifactCount: 0,
+    backupOperationArtifactSizeBytes: 0,
+    quarantineFileCount: 0,
+    quarantineSizeBytes: 0,
   );
 
   final int privatePhotoCount;
@@ -98,6 +113,10 @@ class DataResetFileSystemPreview {
   final int restoreSnapshotArtifactSizeBytes;
   final int temporaryEntryCount;
   final int cacheEntryCount;
+  final int backupOperationArtifactCount;
+  final int backupOperationArtifactSizeBytes;
+  final int quarantineFileCount;
+  final int quarantineSizeBytes;
 }
 
 class DataResetFileSystemResult {
@@ -110,6 +129,8 @@ class DataResetFileSystemResult {
     this.clearedRestoreOperationArtifactCount = 0,
     this.clearedRollbackSnapshotCount = 0,
     this.clearedRestoreSnapshotArtifactCount = 0,
+    this.clearedBackupOperationArtifactCount = 0,
+    this.clearedQuarantineFileCount = 0,
   });
 
   static const empty = DataResetFileSystemResult(
@@ -121,6 +142,8 @@ class DataResetFileSystemResult {
     clearedRestoreOperationArtifactCount: 0,
     clearedRollbackSnapshotCount: 0,
     clearedRestoreSnapshotArtifactCount: 0,
+    clearedBackupOperationArtifactCount: 0,
+    clearedQuarantineFileCount: 0,
   );
 
   final int successfulItemCount;
@@ -131,6 +154,8 @@ class DataResetFileSystemResult {
   final int clearedRestoreOperationArtifactCount;
   final int clearedRollbackSnapshotCount;
   final int clearedRestoreSnapshotArtifactCount;
+  final int clearedBackupOperationArtifactCount;
+  final int clearedQuarantineFileCount;
 }
 
 abstract interface class DataResetFileSystemAdapter {
@@ -169,6 +194,10 @@ class DataResetPreview {
     required this.restoreSnapshotArtifactSizeBytes,
     required this.temporaryEntryCount,
     required this.cacheEntryCount,
+    this.backupOperationArtifactCount = 0,
+    this.backupOperationArtifactSizeBytes = 0,
+    this.quarantineFileCount = 0,
+    this.quarantineSizeBytes = 0,
   }) : boxEntryCounts = Map.unmodifiable(boxEntryCounts);
 
   final Map<String, int> boxEntryCounts;
@@ -187,6 +216,10 @@ class DataResetPreview {
   final int restoreSnapshotArtifactSizeBytes;
   final int temporaryEntryCount;
   final int cacheEntryCount;
+  final int backupOperationArtifactCount;
+  final int backupOperationArtifactSizeBytes;
+  final int quarantineFileCount;
+  final int quarantineSizeBytes;
 
   int countForBox(String boxName) => boxEntryCounts[boxName] ?? 0;
 
@@ -200,6 +233,8 @@ class DataResetPreview {
         'Travel Mate 私有 imported_photos 照片副本',
         'Travel Mate 内部 restore_operations 恢复暂存数据',
         'Travel Mate 内部 restore_snapshots rollback archives 与关联清理文件',
+        'Travel Mate 内部 backup_operations 一致快照暂存数据',
+        'Travel Mate 内部 photo_delete_quarantine 受管删除残留',
         'Travel Mate 临时生成文件',
         'Travel Mate App 缓存',
       ];
@@ -240,6 +275,8 @@ class DataResetResult {
     this.clearedRestoreOperationArtifactCount = 0,
     this.clearedRollbackSnapshotCount = 0,
     this.clearedRestoreSnapshotArtifactCount = 0,
+    this.clearedBackupOperationArtifactCount = 0,
+    this.clearedQuarantineFileCount = 0,
     this.rollbackCheckpoint,
   }) : failures = List.unmodifiable(failures);
 
@@ -251,6 +288,8 @@ class DataResetResult {
   final int clearedRestoreOperationArtifactCount;
   final int clearedRollbackSnapshotCount;
   final int clearedRestoreSnapshotArtifactCount;
+  final int clearedBackupOperationArtifactCount;
+  final int clearedQuarantineFileCount;
   final DataResetRollbackCheckpoint? rollbackCheckpoint;
 
   bool get isSuccess => failures.isEmpty;

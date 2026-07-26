@@ -18,6 +18,7 @@ void main() {
     tempDir = await Directory.systemTemp.createTemp('photo_repository_');
     Hive.init(tempDir.path);
     await Future.wait([
+      Hive.openBox<dynamic>(StorageKeys.boxTrips),
       Hive.openBox<dynamic>(StorageKeys.boxFootprints),
       Hive.openBox<dynamic>(StorageKeys.boxPhotos),
     ]);

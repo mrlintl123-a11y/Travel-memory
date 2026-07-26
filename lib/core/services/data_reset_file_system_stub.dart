@@ -6,6 +6,8 @@ class DefaultDataResetFileSystem implements DataResetFileSystemAdapter {
     Object? applicationSupportDirectoryResolver,
     Object? restoreSnapshotsDirectoryResolver,
     Object? restoreOperationsDirectoryResolver,
+    Object? backupOperationsDirectoryResolver,
+    Object? photoDeleteQuarantineDirectoryResolver,
     Object? temporaryDirectoryResolver,
     Object? cacheDirectoryResolver,
     Object? entityDeleter,

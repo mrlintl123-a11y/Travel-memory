@@ -8,6 +8,7 @@ import 'data_reset_file_system.dart';
 import 'data_reset_models.dart';
 import 'database_service.dart';
 import 'migration_service.dart';
+import 'managed_operation_lease_registry.dart';
 
 export 'data_reset_models.dart';
 
@@ -33,12 +34,15 @@ class DataResetService {
     DataResetFileSystemAdapter? fileSystem,
     DataResetRollbackHook? rollbackHook,
     BusinessWriteCoordinator? businessWrites,
+    ManagedOperationLeaseRegistry? managedOperations,
     Future<void> Function()? schemaStateInitializer,
   })  : _stores = List.unmodifiable(stores ?? _defaultStores()),
         _fileSystem = fileSystem ?? const DefaultDataResetFileSystem(),
         _rollbackHook = rollbackHook,
         _businessWrites =
             businessWrites ?? DatabaseService.instance.businessWrites,
+        _managedOperations =
+            managedOperations ?? DatabaseService.instance.managedOperations,
         _schemaStateInitializer =
             schemaStateInitializer ?? _reinitializeDefaultSchemaState;
 
@@ -46,6 +50,7 @@ class DataResetService {
   final DataResetFileSystemAdapter _fileSystem;
   final DataResetRollbackHook? _rollbackHook;
   final BusinessWriteCoordinator _businessWrites;
+  final ManagedOperationLeaseRegistry _managedOperations;
   final Future<void> Function() _schemaStateInitializer;
 
   bool _resetInProgress = false;
@@ -81,6 +86,12 @@ class DataResetService {
           fileSystemPreview.restoreSnapshotArtifactSizeBytes,
       temporaryEntryCount: fileSystemPreview.temporaryEntryCount,
       cacheEntryCount: fileSystemPreview.cacheEntryCount,
+      backupOperationArtifactCount:
+          fileSystemPreview.backupOperationArtifactCount,
+      backupOperationArtifactSizeBytes:
+          fileSystemPreview.backupOperationArtifactSizeBytes,
+      quarantineFileCount: fileSystemPreview.quarantineFileCount,
+      quarantineSizeBytes: fileSystemPreview.quarantineSizeBytes,
     );
   }
 
@@ -116,6 +127,23 @@ class DataResetService {
         );
       }
 
+      final activeOperations = _managedOperations.snapshotActiveOperations();
+      if (activeOperations.isNotEmpty) {
+        return DataResetResult(
+          successfulItemCount: 0,
+          failures: [
+            DataResetFailure(
+              stage: DataResetFailureStage.activeOperations,
+              item: activeOperations
+                  .map((item) => '${item.type.name}:${item.operationId}')
+                  .join(', '),
+              reason: '存在正在使用受管文件的 Backup、Restore 或照片清理任务；'
+                  '本次清空未执行任何破坏性步骤。',
+            ),
+          ],
+        );
+      }
+
       DataResetRollbackCheckpoint? checkpoint;
       final rollbackHook = _rollbackHook;
       if (rollbackHook != null) {
@@ -142,6 +170,8 @@ class DataResetService {
       var clearedRestoreOperationArtifactCount = 0;
       var clearedRollbackSnapshotCount = 0;
       var clearedRestoreSnapshotArtifactCount = 0;
+      var clearedBackupOperationArtifactCount = 0;
+      var clearedQuarantineFileCount = 0;
       final failures = <DataResetFailure>[];
 
       for (final store in _stores) {
@@ -174,6 +204,10 @@ class DataResetService {
       try {
         final managedFilesResult = await _fileSystem.clearManagedFiles();
         successfulItemCount += managedFilesResult.successfulItemCount;
+        clearedBackupOperationArtifactCount =
+            managedFilesResult.clearedBackupOperationArtifactCount;
+        clearedQuarantineFileCount =
+            managedFilesResult.clearedQuarantineFileCount;
         failures.addAll(managedFilesResult.failures);
       } catch (error) {
         failures.add(
@@ -248,6 +282,9 @@ class DataResetService {
         clearedRollbackSnapshotCount: clearedRollbackSnapshotCount,
         clearedRestoreSnapshotArtifactCount:
             clearedRestoreSnapshotArtifactCount,
+        clearedBackupOperationArtifactCount:
+            clearedBackupOperationArtifactCount,
+        clearedQuarantineFileCount: clearedQuarantineFileCount,
         rollbackCheckpoint: checkpoint,
       );
     } finally {

@@ -56,7 +56,6 @@ void main() {
         path: '/tmp/photo.jpg',
         lat: 26.872108,
         lng: 100.233025,
-        footprintId: 'footprint-1',
         locationName: '用户保留的地点名',
         locationSource: PhotoLocationSource.manual,
       ),
@@ -236,7 +235,6 @@ void main() {
         path: '/tmp/same.jpg',
         lat: 26.872108,
         lng: 100.233025,
-        footprintId: 'mixed-footprint',
       ),
     );
     final distantPhoto = await photoRepository.create(
@@ -245,7 +243,6 @@ void main() {
         path: '/tmp/different.jpg',
         lat: 39.916345,
         lng: 116.397155,
-        footprintId: 'mixed-footprint',
       ),
     );
     final footprint = await footprintRepository.create(
@@ -797,7 +794,6 @@ void main() {
         path: '/tmp/offshore.jpg',
         lat: -33.882758,
         lng: 151.325547,
-        footprintId: 'offshore-footprint',
         locationSource: PhotoLocationSource.exif,
       ),
     );

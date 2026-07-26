@@ -3,14 +3,18 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:travel_mate/core/constants/storage_keys.dart';
 import 'package:travel_mate/core/services/backup_archive_validator.dart';
 import 'package:travel_mate/core/services/backup_manifest.dart';
 import 'package:travel_mate/core/services/backup_reader.dart';
+import 'package:travel_mate/core/services/business_write_coordinator.dart';
 import 'package:travel_mate/core/services/migration_service.dart';
+import 'package:travel_mate/core/services/managed_operation_lease_registry.dart';
 import 'package:travel_mate/core/services/restore_preview.dart';
+import 'package:travel_mate/core/services/secure_managed_file.dart';
 
 void main() {
   late Directory tempDirectory;
@@ -87,7 +91,7 @@ void main() {
     final archive = await _readArchive(file);
     final trips = archive.find('data/trips.json')!.readBytes()!;
     archive.add(ArchiveFile.bytes('data/trips.json', [...trips, 0x20]));
-    await file.writeAsBytes(ZipEncoder().encodeBytes(archive));
+    await file.writeAsBytes(_encodeStoredArchive(archive));
 
     await expectLater(
       const RestorePreviewService().create(file),
@@ -135,7 +139,7 @@ void main() {
         _jsonBytes(manifest),
       ),
     );
-    await file.writeAsBytes(ZipEncoder().encodeBytes(archive));
+    await file.writeAsBytes(_encodeStoredArchive(archive));
 
     await expectLater(
       const RestorePreviewService().create(file),
@@ -153,7 +157,7 @@ void main() {
     final file = await _writeBackup(tempDirectory);
     final archive = await _readArchive(file);
     archive.removeFile(archive.find(BackupManifest.fileName)!);
-    await file.writeAsBytes(ZipEncoder().encodeBytes(archive));
+    await file.writeAsBytes(_encodeStoredArchive(archive));
 
     await expectLater(
       const RestorePreviewService().create(file),
@@ -171,7 +175,7 @@ void main() {
     final file = await _writeBackup(tempDirectory);
     final archive = await _readArchive(file);
     archive.removeFile(archive.find('data/guides.json')!);
-    await file.writeAsBytes(ZipEncoder().encodeBytes(archive));
+    await file.writeAsBytes(_encodeStoredArchive(archive));
 
     await expectLater(
       const RestorePreviewService().create(file),
@@ -209,7 +213,7 @@ void main() {
     final file = await _writeBackup(tempDirectory);
     final archive = await _readArchive(file);
     archive.add(ArchiveFile.bytes('../outside.txt', [1, 2, 3]));
-    await file.writeAsBytes(ZipEncoder().encodeBytes(archive));
+    await file.writeAsBytes(_encodeStoredArchive(archive));
 
     await expectLater(
       const RestorePreviewService().create(file),
@@ -234,6 +238,254 @@ void main() {
     expect(preview.hasWarnings, isTrue);
     expect(preview.warnings.single, contains('contains no'));
   });
+
+  test(
+    'selected leaf prepares a validated managed copy without parent access',
+    () async {
+      final desktop = await Directory(
+        p.join(tempDirectory.path, 'Desktop'),
+      ).create();
+      final source = await _writeBackup(
+        desktop,
+        trips: [
+          _entry('trip-1', {'id': 'trip-1'}),
+        ],
+      );
+      final before = await source.stat();
+      final beforeHash = sha256.convert(await source.readAsBytes()).toString();
+      final support = await Directory(
+        p.join(tempDirectory.path, 'support'),
+      ).create();
+      final registry = ManagedOperationLeaseRegistry();
+      final hooks = SecureFileSyscallTestHooks()
+        ..deniedOpenPaths[desktop.path] = 1
+        ..deniedOpenPaths[p.join(desktop.path, 'sibling.keep')] = 1;
+      final progress = <RestoreSelectedBackupProgress>[];
+      final service = RestorePreviewService(
+        applicationSupportDirectoryResolver: () async => support,
+        businessWrites: BusinessWriteCoordinator(),
+        managedOperations: registry,
+        secureFiles: SecureManagedFileAccess(testHooks: hooks),
+        operationIdFactory: () => 'selected-leaf-test',
+      );
+
+      final session = await service.prepareSelectedLeaf(
+        source,
+        onProgress: progress.add,
+      );
+
+      expect(session.preview.tripCount, 1);
+      expect(session.operationId, 'selected-leaf-test');
+      expect(
+        session.managedBackup.path,
+        p.join(
+          support.path,
+          'restore_operations',
+          'selected-leaf-test',
+          'selected_backup.travelmate-backup',
+        ),
+      );
+      expect(
+        sha256.convert(await session.managedBackup.readAsBytes()).toString(),
+        beforeHash,
+      );
+      expect(session.managedIdentity.sha256Value, beforeHash);
+      expect(registry.snapshotActiveOperations(), hasLength(1));
+      expect(
+        registry.snapshotActiveOperations().single.type,
+        ManagedOperationType.restoreOperation,
+      );
+      expect(hooks.openedPaths, contains(source.path));
+      expect(hooks.openedPaths, isNot(contains(desktop.path)));
+      expect(
+        hooks.openedPaths,
+        isNot(contains(p.join(desktop.path, 'sibling.keep'))),
+      );
+      expect(progress, isNotEmpty);
+      expect(progress.last.processedBytes, progress.last.totalBytes);
+
+      await session.cancel();
+
+      expect(await session.operationDirectory.exists(), isFalse);
+      expect(registry.snapshotActiveOperations(), isEmpty);
+      final after = await source.stat();
+      expect(after.size, before.size);
+      expect(after.modified, before.modified);
+      expect(
+        sha256.convert(await source.readAsBytes()).toString(),
+        beforeHash,
+      );
+      expect(hooks.openDescriptors, isEmpty);
+    },
+    skip: !Platform.isMacOS,
+  );
+
+  test(
+    'selected leaf cancellation cleans workspace and releases its lease',
+    () async {
+      final source = await _writeBackup(tempDirectory);
+      final support = await Directory(
+        p.join(tempDirectory.path, 'support'),
+      ).create();
+      final registry = ManagedOperationLeaseRegistry();
+      final cancellation = RestoreSelectedBackupCancellationToken();
+      final service = RestorePreviewService(
+        applicationSupportDirectoryResolver: () async => support,
+        businessWrites: BusinessWriteCoordinator(),
+        managedOperations: registry,
+        operationIdFactory: () => 'cancelled-selected-leaf',
+      );
+
+      await expectLater(
+        service.prepareSelectedLeaf(
+          source,
+          cancellationToken: cancellation,
+          onProgress: (_) => cancellation.cancel(),
+        ),
+        throwsA(
+          isA<RestoreSelectedBackupException>().having(
+            (error) => error.kind,
+            'kind',
+            RestoreSelectedBackupFailureKind.cancelled,
+          ),
+        ),
+      );
+
+      expect(registry.snapshotActiveOperations(), isEmpty);
+      expect(
+        await Directory(
+          p.join(
+            support.path,
+            'restore_operations',
+            'cancelled-selected-leaf',
+          ),
+        ).exists(),
+        isFalse,
+      );
+      expect(await source.exists(), isTrue);
+    },
+    skip: !Platform.isMacOS,
+  );
+
+  test(
+    'pre-cancelled selected leaf creates no Restore operation',
+    () async {
+      final source = await _writeBackup(tempDirectory);
+      final support = await Directory(
+        p.join(tempDirectory.path, 'support'),
+      ).create();
+      final registry = ManagedOperationLeaseRegistry();
+      final cancellation = RestoreSelectedBackupCancellationToken()..cancel();
+
+      await expectLater(
+        RestorePreviewService(
+          applicationSupportDirectoryResolver: () async => support,
+          businessWrites: BusinessWriteCoordinator(),
+          managedOperations: registry,
+          operationIdFactory: () => 'must-not-exist',
+        ).prepareSelectedLeaf(
+          source,
+          cancellationToken: cancellation,
+        ),
+        throwsA(
+          isA<RestoreSelectedBackupException>().having(
+            (error) => error.kind,
+            'kind',
+            RestoreSelectedBackupFailureKind.cancelled,
+          ),
+        ),
+      );
+
+      expect(registry.snapshotActiveOperations(), isEmpty);
+      expect(
+        await Directory(
+          p.join(support.path, 'restore_operations'),
+        ).exists(),
+        isFalse,
+      );
+      expect(await source.exists(), isTrue);
+    },
+    skip: !Platform.isMacOS,
+  );
+
+  test(
+    'selected leaf import cannot start after destructive work is admitted',
+    () async {
+      final source = await _writeBackup(tempDirectory);
+      final support = await Directory(
+        p.join(tempDirectory.path, 'support'),
+      ).create();
+      final coordinator = BusinessWriteCoordinator();
+      final suspension = await coordinator.suspend();
+      try {
+        await expectLater(
+          RestorePreviewService(
+            applicationSupportDirectoryResolver: () async => support,
+            businessWrites: coordinator,
+            managedOperations: ManagedOperationLeaseRegistry(),
+            operationIdFactory: () => 'must-not-race-reset',
+          ).prepareSelectedLeaf(source),
+          throwsA(isA<StateError>()),
+        );
+      } finally {
+        suspension.release();
+      }
+
+      expect(
+        await Directory(
+          p.join(support.path, 'restore_operations'),
+        ).exists(),
+        isFalse,
+      );
+      expect(await source.exists(), isTrue);
+    },
+    skip: !Platform.isMacOS,
+  );
+
+  test(
+    'invalid managed copy is rejected and its operation is cleaned',
+    () async {
+      final source = File(
+        p.join(tempDirectory.path, 'invalid.travelmate-backup'),
+      );
+      await source.writeAsString('not-a-zip', flush: true);
+      final support = await Directory(
+        p.join(tempDirectory.path, 'support'),
+      ).create();
+      final registry = ManagedOperationLeaseRegistry();
+      final service = RestorePreviewService(
+        applicationSupportDirectoryResolver: () async => support,
+        businessWrites: BusinessWriteCoordinator(),
+        managedOperations: registry,
+        operationIdFactory: () => 'invalid-selected-leaf',
+      );
+
+      await expectLater(
+        service.prepareSelectedLeaf(source),
+        throwsA(
+          isA<RestoreSelectedBackupException>().having(
+            (error) => error.kind,
+            'kind',
+            RestoreSelectedBackupFailureKind.validation,
+          ),
+        ),
+      );
+
+      expect(registry.snapshotActiveOperations(), isEmpty);
+      expect(
+        await Directory(
+          p.join(
+            support.path,
+            'restore_operations',
+            'invalid-selected-leaf',
+          ),
+        ).exists(),
+        isFalse,
+      );
+      expect(await source.readAsString(), 'not-a-zip');
+    },
+    skip: !Platform.isMacOS,
+  );
 }
 
 Map<String, dynamic> _entry(Object? key, Object? value) => {
@@ -301,8 +553,15 @@ Future<File> _writeBackup(
   final file = File(
     p.join(directory.path, 'fixture${BackupReader.fileExtension}'),
   );
-  await file.writeAsBytes(ZipEncoder().encodeBytes(archive));
+  await file.writeAsBytes(_encodeStoredArchive(archive));
   return file;
+}
+
+List<int> _encodeStoredArchive(Archive archive) {
+  for (final entry in archive) {
+    entry.compression = CompressionType.none;
+  }
+  return ZipEncoder().encodeBytes(archive);
 }
 
 Map<String, dynamic> _document(

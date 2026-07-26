@@ -7,24 +7,30 @@ import 'package:go_router/go_router.dart';
 import '../../../../app/routes/route_names.dart';
 import '../../../../app/theme/app_colors.dart';
 import '../../../../core/providers/repository_providers.dart';
-import '../../../../core/services/imported_photo_storage_service.dart';
 import '../../../../core/services/local_image_import_service.dart';
 import '../../../../core/services/photo_import_progress.dart';
 import '../../../../core/services/photo_map_point_selection.dart';
 import '../../../../core/services/place_search_service.dart';
+import '../../../../core/services/private_photo_import_service.dart';
 import '../../../../core/utils/date_utils.dart';
 import '../../../../data/models/location_metadata.dart';
 import '../../../../data/models/photo.dart';
 import '../../../../shared/widgets/empty_view.dart';
 import '../../../../shared/widgets/travel_image.dart';
 import '../widgets/photo_import_progress_card.dart';
+import '../widgets/photo_import_critical_failure_dialog.dart';
 import '../widgets/place_search_dialog.dart';
 import '../widgets/photo_map_picker_dialog.dart';
 
 class PhotoMetadataReviewPage extends ConsumerStatefulWidget {
-  const PhotoMetadataReviewPage({super.key, required this.candidates});
+  const PhotoMetadataReviewPage({
+    super.key,
+    required this.candidates,
+    this.localImportService = const LocalImageImportService(),
+  });
 
   final List<LocalImageImportCandidate> candidates;
+  final LocalImageImportService localImportService;
 
   @override
   ConsumerState<PhotoMetadataReviewPage> createState() =>
@@ -33,14 +39,13 @@ class PhotoMetadataReviewPage extends ConsumerStatefulWidget {
 
 class _PhotoMetadataReviewPageState
     extends ConsumerState<PhotoMetadataReviewPage> {
-  final _service = const LocalImageImportService();
-  final _photoStorage = const ImportedPhotoStorageService();
   final Set<String> _footprintPaths = {};
   final Set<String> _expandedPaths = {};
   final Set<String> _locationBatchPaths = {};
   final Map<String, _ManualMetadataControllers> _manualByPath = {};
   bool _confirming = false;
   PhotoImportProgress? _progress;
+  PrivatePhotoImportException? _criticalImportFailure;
 
   @override
   void initState() {
@@ -67,6 +72,14 @@ class _PhotoMetadataReviewPageState
 
   Future<void> _confirm() async {
     final importable = widget.candidates.where(_canImport).toList();
+    final previousCriticalFailure = _criticalImportFailure;
+    if (previousCriticalFailure != null) {
+      await showPhotoImportCriticalFailureDialog(
+        context,
+        previousCriticalFailure,
+      );
+      return;
+    }
     if (importable.isEmpty || _confirming) return;
 
     setState(() {
@@ -78,6 +91,7 @@ class _PhotoMetadataReviewPageState
       );
     });
     final repo = ref.read(photoRepositoryProvider);
+    final persistence = ref.read(privatePhotoImportServiceProvider);
     final footprintPhotoIds = <String>[];
     var imported = 0;
     var duplicates = 0;
@@ -92,6 +106,7 @@ class _PhotoMetadataReviewPageState
           reason: candidate.reason,
         ),
     ];
+    PrivatePhotoImportException? criticalFailure;
 
     try {
       for (var index = 0; index < importable.length; index++) {
@@ -102,7 +117,8 @@ class _PhotoMetadataReviewPageState
           PhotoImportStage.readingPhotos,
           candidate.fileName,
         );
-        final isReadable = await _service.isReadableFile(candidate.path);
+        final isReadable =
+            await widget.localImportService.isReadableFile(candidate.path);
         if (!isReadable) {
           failures.add(
             PhotoImportFailure(
@@ -115,39 +131,17 @@ class _PhotoMetadataReviewPageState
 
         try {
           final file = File(candidate.path);
-          final stat = await file.stat();
           _setProgress(
             index + 1,
             importable.length,
             PhotoImportStage.checkingDuplicate,
             candidate.fileName,
           );
-          final contentHash = await _photoStorage
-              .contentHashForFile(file)
-              .timeout(const Duration(seconds: 60));
-          final duplicate = repo.findDuplicate(
-            contentHash: contentHash,
-            sourcePath: candidate.path,
-            fileSize: stat.size,
-            sourceModifiedAt: stat.modified,
-            takenAt: _effectiveTakenAt(candidate),
-            width: candidate.width,
-            height: candidate.height,
-          );
-          if (duplicate != null) {
-            duplicates++;
-            continue;
-          }
-
           _setProgress(
             index + 1,
             importable.length,
             PhotoImportStage.copyingPrivateFile,
             candidate.fileName,
-          );
-          final storedPath = await _photoStorage.importFile(
-            file,
-            preferredFileName: candidate.fileName,
           );
           _setProgress(
             index + 1,
@@ -156,10 +150,19 @@ class _PhotoMetadataReviewPageState
             candidate.fileName,
           );
           final manual = _manualByPath[candidate.path];
-          final photo = await repo.create(
-            Photo(
+          final result = await persistence.importFile(
+            source: file,
+            preferredFileName: candidate.fileName,
+            photoRepository: repo,
+            duplicateQuery: PrivatePhotoDuplicateQuery(
+              sourcePath: candidate.path,
+              takenAt: _effectiveTakenAt(candidate),
+              width: candidate.width,
+              height: candidate.height,
+            ),
+            buildPhoto: (facts) => Photo(
               id: '',
-              path: storedPath,
+              path: facts.storedPath,
               lat: _effectiveLat(candidate),
               lng: _effectiveLng(candidate),
               takenAt: _effectiveTakenAt(candidate),
@@ -185,14 +188,19 @@ class _PhotoMetadataReviewPageState
               geocodingProvider: manual?.geocodingProvider,
               coordinateSystem:
                   manual?.coordinateSystem ?? CoordinateReferenceSystem.wgs84,
-              sourcePath: candidate.path,
+              sourcePath: facts.sourcePath,
               originalFileName: candidate.fileName,
-              fileSize: stat.size,
-              sourceModifiedAt: stat.modified,
-              contentHash: contentHash,
+              fileSize: facts.fileSize,
+              sourceModifiedAt: facts.sourceModifiedAt,
+              contentHash: facts.contentHash,
               importedAt: DateTime.now(),
             ),
           );
+          if (result.isDuplicate) {
+            duplicates++;
+            continue;
+          }
+          final photo = result.photo!;
           imported++;
           if (!photo.hasGps) missingGps++;
           if (photo.captureTime.needsMoreDetail) missingTakenAt++;
@@ -201,6 +209,22 @@ class _PhotoMetadataReviewPageState
               _canCreateFootprint(candidate)) {
             footprintPhotoIds.add(photo.id);
           }
+        } on PrivatePhotoImportException catch (error) {
+          if (error.isCriticalConsistencyFailure) {
+            criticalFailure = error;
+            if (mounted) {
+              setState(() => _criticalImportFailure = error);
+            }
+            break;
+          }
+          failures.add(
+            PhotoImportFailure(
+              fileName: candidate.fileName,
+              reason: error.residualPath == null
+                  ? '照片保存失败，已回滚新私有文件'
+                  : '照片保存失败，且私有文件清理失败：${error.residualPath}',
+            ),
+          );
         } on FileSystemException {
           failures.add(
             PhotoImportFailure(
@@ -230,6 +254,10 @@ class _PhotoMetadataReviewPageState
     }
 
     if (!mounted) return;
+    if (criticalFailure != null) {
+      await showPhotoImportCriticalFailureDialog(context, criticalFailure);
+      return;
+    }
     await showPhotoImportSummaryDialog(
       context,
       PhotoImportSummary(
@@ -336,7 +364,11 @@ class _PhotoMetadataReviewPageState
         title: const Text('检查照片元数据'),
         actions: [
           TextButton(
-            onPressed: importableCount == 0 || _confirming ? null : _confirm,
+            onPressed: importableCount == 0 ||
+                    _confirming ||
+                    _criticalImportFailure != null
+                ? null
+                : _confirm,
             child: _confirming
                 ? const Row(
                     mainAxisSize: MainAxisSize.min,

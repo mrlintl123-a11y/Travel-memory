@@ -36,13 +36,12 @@ void main() {
   });
 
   Future<(Photo, Footprint)> seedLinked() async {
-    final photo = await photoRepository.create(
+    final createdPhoto = await photoRepository.create(
       Photo(
         id: 'photo-1',
         path: '/tmp/photo.jpg',
         lat: 31.2,
         lng: 121.4,
-        footprintId: 'footprint-1',
       ),
     );
     final footprint = await footprintRepository.create(
@@ -54,7 +53,7 @@ void main() {
         photoIds: const ['photo-1'],
       ),
     );
-    return (photo, footprint);
+    return (photoRepository.getById(createdPhoto.id)!, footprint);
   }
 
   test('photo-only edit persists without changing linked footprint', () async {

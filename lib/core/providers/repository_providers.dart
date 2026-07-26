@@ -9,21 +9,50 @@ import '../../data/repositories/photo_repository.dart';
 import '../../data/repositories/trip_repository.dart';
 import '../services/data_reset_service.dart';
 import '../services/database_service.dart';
+import '../services/backup_export_platform.dart';
+import '../services/backup_service.dart';
 import '../services/restore_execution_service.dart';
+import '../services/restore_preview.dart';
+import '../services/private_photo_import_service.dart';
 
 final databaseServiceProvider = Provider<DatabaseService>(
   (ref) => DatabaseService.instance,
 );
 
+final backupServiceProvider = Provider<BackupService>(
+  (ref) => BackupService(
+    businessWrites: ref.watch(databaseServiceProvider).businessWrites,
+    managedOperations: ref.watch(databaseServiceProvider).managedOperations,
+  ),
+);
+
+final backupExportPlatformProvider = Provider<BackupExportPlatform>(
+  (ref) => const DefaultBackupExportPlatform(),
+);
+
+final privatePhotoImportServiceProvider = Provider<PrivatePhotoImportService>(
+  (ref) => PrivatePhotoImportService(
+    databaseService: ref.watch(databaseServiceProvider),
+  ),
+);
+
 final dataResetServiceProvider = Provider<DataResetService>(
   (ref) => DataResetService(
     businessWrites: ref.watch(databaseServiceProvider).businessWrites,
+    managedOperations: ref.watch(databaseServiceProvider).managedOperations,
   ),
 );
 
 final restoreExecutionServiceProvider = Provider<RestoreExecutionService>(
   (ref) => RestoreExecutionService(
     businessWrites: ref.watch(databaseServiceProvider).businessWrites,
+  ),
+);
+
+final restorePreviewServiceProvider = Provider<RestorePreviewService>(
+  (ref) => RestorePreviewService(
+    businessWrites: ref.watch(databaseServiceProvider).businessWrites,
+    managedOperations: ref.watch(databaseServiceProvider).managedOperations,
   ),
 );
 
