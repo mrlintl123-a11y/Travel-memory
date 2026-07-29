@@ -11,14 +11,20 @@ import '../../../../app/routes/route_names.dart';
 import '../../../../app/theme/app_colors.dart';
 import '../../../../core/constants/app_constants.dart';
 import '../../../../core/providers/repository_providers.dart';
-import '../../../../core/services/location_service.dart';
-import '../../../../core/services/footprint_route_service.dart';
 import '../../../../core/services/footprint_catalog_service.dart';
+import '../../../../core/services/footprint_navigation_models.dart';
+import '../../../../core/services/footprint_route_service.dart';
+import '../../../../core/services/location_service.dart';
 import '../../../../data/models/admin_settings.dart';
 import '../../../../data/models/footprint.dart';
+import '../../../../data/models/photo.dart';
+import '../../../../data/models/trip.dart';
 import '../../../../shared/widgets/empty_view.dart';
+import '../controllers/footprint_map_navigation_controller.dart';
 import '../providers/map_providers.dart';
 import '../widgets/footprint_info_card.dart';
+import '../widgets/footprint_map_marker.dart';
+import '../widgets/footprint_route_disclaimer.dart';
 import '../widgets/poi_search_sheet.dart';
 
 /// 地图首页
@@ -31,9 +37,13 @@ class MapPage extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final footprints = ref.watch(footprintRepositoryProvider).getAll();
+    final trips = ref.watch(tripRepositoryProvider).getAll();
+    final photos = ref.watch(photoRepositoryProvider).getAll();
     final settings = ref.watch(adminSettingsRepositoryProvider).get();
     return _MapScaffold(
       footprints: footprints,
+      trips: trips,
+      photos: photos,
       selectedId: ref.watch(selectedFootprintIdProvider),
       onSelect: (id) {
         ref.read(selectedFootprintIdProvider.notifier).state = id;
@@ -62,6 +72,8 @@ class MapPage extends ConsumerWidget {
 class _MapScaffold extends StatefulWidget {
   const _MapScaffold({
     required this.footprints,
+    required this.trips,
+    required this.photos,
     required this.selectedId,
     required this.onSelect,
     required this.settings,
@@ -70,6 +82,8 @@ class _MapScaffold extends StatefulWidget {
   });
 
   final List<Footprint> footprints;
+  final List<Trip> trips;
+  final List<Photo> photos;
   final String? selectedId;
   final ValueChanged<String?> onSelect;
   final AdminSettings settings;
@@ -80,8 +94,143 @@ class _MapScaffold extends StatefulWidget {
   State<_MapScaffold> createState() => _MapScaffoldState();
 }
 
-class _MapScaffoldState extends State<_MapScaffold> {
-  final _onlineMapKey = GlobalKey<_OnlineFootprintMapState>();
+class _MapScaffoldState extends State<_MapScaffold>
+    with WidgetsBindingObserver {
+  final _onlineMapKey = GlobalKey<FootprintOnlineMapState>();
+  final _infoCardKey = GlobalKey();
+  late final FootprintMapNavigationController _navigationController;
+  double _infoCardHeight = 0;
+
+  FootprintMapMode get _mapMode =>
+      widget.showOnlineMap ? FootprintMapMode.online : FootprintMapMode.preview;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _navigationController = FootprintMapNavigationController(
+      footprints: widget.footprints,
+      trips: widget.trips,
+      selectedFootprintId: widget.selectedId,
+      mapMode: _mapMode,
+      onStateChanged: _handleNavigationStateChanged,
+      onCurrentFootprintChanged: _handleCurrentFootprintChanged,
+    );
+    if (widget.selectedId != null &&
+        _navigationController.currentFootprintId == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) widget.onSelect(null);
+      });
+    } else if (_navigationController.currentFootprintId != null &&
+        _mapMode == FootprintMapMode.online) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _navigationController.returnToCurrentFootprint();
+      });
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final media = MediaQuery.of(context);
+    _navigationController.setReduceMotion(
+      media.disableAnimations || media.accessibleNavigation,
+    );
+  }
+
+  @override
+  void didUpdateWidget(covariant _MapScaffold oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _navigationController.setMapMode(_mapMode);
+    _navigationController.updateData(
+      footprints: widget.footprints,
+      trips: widget.trips,
+    );
+    if (widget.selectedId != _navigationController.currentFootprintId) {
+      _navigationController.selectExternal(widget.selectedId);
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _navigationController.setLifecycle(FootprintMapLifecycle.active);
+    } else {
+      _navigationController.setLifecycle(FootprintMapLifecycle.inactive);
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _navigationController.dispose();
+    super.dispose();
+  }
+
+  void _handleNavigationStateChanged() {
+    if (!mounted) return;
+    setState(() {});
+    _scheduleCardMeasurement();
+  }
+
+  void _handleCurrentFootprintChanged(String? footprintId) {
+    if (widget.selectedId != footprintId) widget.onSelect(footprintId);
+  }
+
+  void _scheduleCardMeasurement() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final box = _infoCardKey.currentContext?.findRenderObject() as RenderBox?;
+      final nextHeight = box?.hasSize == true ? box!.size.height : 0.0;
+      if ((nextHeight - _infoCardHeight).abs() < 1) return;
+      setState(() => _infoCardHeight = nextHeight);
+    });
+  }
+
+  void _selectMarker(String footprintId) {
+    _navigationController.selectMarker(footprintId);
+  }
+
+  void _closeSelection() {
+    _navigationController.closeSelection();
+  }
+
+  void _reconcileData() {
+    _navigationController.updateData(
+      footprints: widget.footprints,
+      trips: widget.trips,
+    );
+  }
+
+  Footprint? _footprintById(String? id) {
+    if (id == null) return null;
+    for (final footprint in widget.footprints) {
+      if (footprint.id == id) return footprint;
+    }
+    return null;
+  }
+
+  List<Photo> _linkedPhotos(Footprint? footprint) {
+    if (footprint == null) return const [];
+    return [
+      for (final photo in widget.photos)
+        if (footprint.photoIds.contains(photo.id) ||
+            photo.footprintId == footprint.id)
+          photo,
+    ];
+  }
+
+  String? _tripLabelFor(Footprint? footprint) {
+    if (footprint == null) return null;
+    final relationships = FootprintTripRelationshipIndex.build(
+      footprints: widget.footprints,
+      trips: widget.trips,
+    );
+    final tripId = relationships.validTripIdByFootprintId[footprint.id];
+    return tripId == null
+        ? null
+        : relationships.validTripsById[tripId]?.title.trim();
+  }
 
   Future<void> _openPoiSearch() async {
     final selection = await showModalBottomSheet<PoiSearchSelection>(
@@ -116,6 +265,14 @@ class _MapScaffoldState extends State<_MapScaffold> {
 
   @override
   Widget build(BuildContext context) {
+    final navigationState = _navigationController.state;
+    final navigationResult = navigationState.navigationResult;
+    final currentId = navigationResult.currentFootprintId;
+    final current = _footprintById(currentId);
+    final previous = _footprintById(navigationResult.previousFootprintId);
+    final next = _footprintById(navigationResult.nextFootprintId);
+    if (currentId != null) _scheduleCardMeasurement();
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('地图'),
@@ -142,78 +299,185 @@ class _MapScaffoldState extends State<_MapScaffold> {
           ),
         ],
       ),
-      body: Stack(
-        children: [
-          Positioned.fill(
-            child: widget.showOnlineMap
-                ? _OnlineFootprintMap(
-                    key: _onlineMapKey,
-                    footprints: widget.footprints,
-                    selectedId: widget.selectedId,
-                    onSelect: widget.onSelect,
-                    notice: widget.notice,
-                  )
-                : _FootprintPreviewMap(
-                    footprints: widget.footprints,
-                    selectedId: widget.selectedId,
-                    onSelect: widget.onSelect,
-                    notice: widget.notice,
+      body: LayoutBuilder(
+        builder: (context, constraints) {
+          final safePadding = EdgeInsets.fromLTRB(
+            84,
+            84,
+            90,
+            currentId == null
+                ? 40
+                : _infoCardHeight + MediaQuery.paddingOf(context).bottom + 12,
+          );
+          return Stack(
+            children: [
+              Positioned.fill(
+                child: widget.showOnlineMap
+                    ? FootprintOnlineMap(
+                        key: _onlineMapKey,
+                        footprints: widget.footprints,
+                        trips: widget.trips,
+                        navigationState: navigationState,
+                        onSelectMarker: _selectMarker,
+                        onClearSelection: _closeSelection,
+                        onUserGesture: _navigationController.userGestureStarted,
+                        onSafeViewportChanged:
+                            _navigationController.setCurrentOutsideSafeViewport,
+                        onCameraExecutionStarted:
+                            _navigationController.beginCameraExecution,
+                        onCameraExecutionFailed: ({
+                          required generation,
+                          required footprintId,
+                        }) {
+                          return _navigationController.failCameraExecution(
+                            generation: generation,
+                            footprintId: footprintId,
+                          );
+                        },
+                        onCameraComplete: ({
+                          required generation,
+                          required footprintId,
+                        }) {
+                          return _navigationController.completeCamera(
+                            generation: generation,
+                            footprintId: footprintId,
+                          );
+                        },
+                        safePadding: safePadding,
+                        notice: widget.notice,
+                      )
+                    : FootprintPreviewMap(
+                        footprints: widget.footprints,
+                        trips: widget.trips,
+                        navigationResult: navigationResult,
+                        reduceMotion: navigationState.reduceMotion,
+                        onSelectMarker: _selectMarker,
+                        onClearSelection: _closeSelection,
+                        notice: widget.notice,
+                      ),
+              ),
+              Positioned(
+                right: 12,
+                top: 76,
+                child: _MapToolTray(
+                  footprints: widget.footprints,
+                  settings: widget.settings,
+                ),
+              ),
+              Positioned(
+                right: 12,
+                bottom: currentId != null ? _infoCardHeight + 12 : 54,
+                child: FloatingActionButton(
+                  heroTag: 'map_add',
+                  backgroundColor: AppColors.primary,
+                  foregroundColor: AppColors.textOnPrimary,
+                  onPressed: () => context.push(RouteNames.footprintCreate),
+                  child: const Icon(Icons.add_location_alt_outlined),
+                ),
+              ),
+              if (currentId != null)
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  child: SizedBox(
+                    key: _infoCardKey,
+                    child: FootprintInfoCard(
+                      footprint: current,
+                      navigationResult: navigationResult,
+                      linkedPhotos: _linkedPhotos(current),
+                      previousTitle: previous == null
+                          ? null
+                          : const FootprintCatalogService()
+                              .buildItem(previous)
+                              .displayTitle,
+                      nextTitle: next == null
+                          ? null
+                          : const FootprintCatalogService()
+                              .buildItem(next)
+                              .displayTitle,
+                      tripLabel: _tripLabelFor(current),
+                      onPrevious: navigationResult.previousFootprintId == null
+                          ? null
+                          : _navigationController.selectPrevious,
+                      onNext: navigationResult.nextFootprintId == null
+                          ? null
+                          : _navigationController.selectNext,
+                      onReturnToCurrent:
+                          navigationState.isCurrentFootprintOutsideSafeViewport
+                              ? _navigationController.returnToCurrentFootprint
+                              : null,
+                      onClose: _closeSelection,
+                      onRetry: _reconcileData,
+                    ),
                   ),
-          ),
-          Positioned(
-            right: 12,
-            top: 76,
-            child: _MapToolTray(
-              footprints: widget.footprints,
-              settings: widget.settings,
-            ),
-          ),
-          Positioned(
-            right: 12,
-            bottom: widget.selectedId != null ? 200 : 54,
-            child: FloatingActionButton(
-              heroTag: 'map_add',
-              backgroundColor: AppColors.primary,
-              foregroundColor: AppColors.textOnPrimary,
-              onPressed: () => context.push(RouteNames.footprintCreate),
-              child: const Icon(Icons.add_location_alt_outlined),
-            ),
-          ),
-          if (widget.selectedId != null)
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: 0,
-              child: FootprintInfoCard(footprintId: widget.selectedId!),
-            ),
-        ],
+                ),
+            ],
+          );
+        },
       ),
     );
   }
 }
 
-class _OnlineFootprintMap extends StatefulWidget {
-  const _OnlineFootprintMap({
+class FootprintOnlineMap extends StatefulWidget {
+  const FootprintOnlineMap({
     super.key,
     required this.footprints,
-    required this.selectedId,
-    required this.onSelect,
+    required this.trips,
+    required this.navigationState,
+    required this.onSelectMarker,
+    required this.onClearSelection,
+    required this.onUserGesture,
+    required this.onSafeViewportChanged,
+    required this.onCameraExecutionStarted,
+    required this.onCameraExecutionFailed,
+    required this.onCameraComplete,
+    required this.safePadding,
     required this.notice,
+    this.includeTileLayer = true,
+    this.onMapEventObserved,
+    this.onMapReadyObserved,
   });
 
   final List<Footprint> footprints;
-  final String? selectedId;
-  final ValueChanged<String?> onSelect;
+  final List<Trip> trips;
+  final FootprintMapNavigationState navigationState;
+  final ValueChanged<String> onSelectMarker;
+  final VoidCallback onClearSelection;
+  final VoidCallback onUserGesture;
+  final ValueChanged<bool> onSafeViewportChanged;
+  final bool Function(FootprintMapCameraTarget target) onCameraExecutionStarted;
+  final bool Function({
+    required int generation,
+    required String footprintId,
+  }) onCameraExecutionFailed;
+  final bool Function({
+    required int generation,
+    required String footprintId,
+  }) onCameraComplete;
+  final EdgeInsets safePadding;
   final String notice;
+  final bool includeTileLayer;
+  final ValueChanged<MapEvent>? onMapEventObserved;
+  final VoidCallback? onMapReadyObserved;
 
   @override
-  State<_OnlineFootprintMap> createState() => _OnlineFootprintMapState();
+  State<FootprintOnlineMap> createState() => FootprintOnlineMapState();
 }
 
-class _OnlineFootprintMapState extends State<_OnlineFootprintMap> {
+class FootprintOnlineMapState extends State<FootprintOnlineMap>
+    with SingleTickerProviderStateMixin {
   final MapController _mapController = MapController();
   final Set<String> _loadedTileKeys = <String>{};
   Timer? _tileLoadingTimer;
+  Timer? _gestureBurstTimer;
+  late final AnimationController _cameraAnimationController;
+  Animation<LatLng>? _cameraCenterAnimation;
+  Animation<double>? _cameraZoomAnimation;
+  Animation<Offset>? _cameraOffsetAnimation;
+  FootprintMapCameraTarget? _executingCameraTarget;
+  var _cameraMoveAccepted = false;
   var _mapReady = false;
   var _locating = false;
   var _tileFailureCount = 0;
@@ -222,6 +486,23 @@ class _OnlineFootprintMapState extends State<_OnlineFootprintMap> {
   var _showTileError = false;
   LatLng? _currentLocation;
   PoiSearchResult? _selectedPoi;
+
+  MapController get debugMapController => _mapController;
+  bool get debugCameraAnimating => _cameraAnimationController.isAnimating;
+  FootprintMapCameraTarget? get debugExecutingCameraTarget =>
+      _executingCameraTarget;
+  bool get debugMapReady => _mapReady;
+  Rect get debugSafeViewport =>
+      _safeViewport(_mapController.camera.nonRotatedSize);
+
+  @override
+  void initState() {
+    super.initState();
+    _cameraAnimationController = AnimationController(
+      vsync: this,
+      duration: FootprintMapNavigationController.cameraAnimationDuration,
+    )..addListener(_tickCameraAnimation);
+  }
 
   List<String> get _tileSources {
     final values = <String>[
@@ -261,56 +542,292 @@ class _OnlineFootprintMapState extends State<_OnlineFootprintMap> {
       mapMarkerFootprints(widget.footprints);
 
   @override
-  void didUpdateWidget(covariant _OnlineFootprintMap oldWidget) {
+  void didUpdateWidget(covariant FootprintOnlineMap oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!_mapReady || widget.selectedId == oldWidget.selectedId) return;
-    final selected = _selectedFootprint();
-    if (selected == null) return;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      _mapController.move(LatLng(selected.lat, selected.lng), 14);
-    });
+    if (widget.navigationState.cameraGeneration !=
+        oldWidget.navigationState.cameraGeneration) {
+      _stopCameraAnimation();
+    }
+    final target = widget.navigationState.readyCameraTarget;
+    if (target != null &&
+        target.generation !=
+            oldWidget.navigationState.readyCameraTarget?.generation) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _executeCameraTarget(target);
+      });
+    } else if (widget.safePadding != oldWidget.safePadding ||
+        widget.navigationState.currentFootprintId !=
+            oldWidget.navigationState.currentFootprintId ||
+        _currentCoordinatesChanged(oldWidget)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _reportCurrentOutsideSafeViewport();
+      });
+    }
+  }
+
+  bool _currentCoordinatesChanged(FootprintOnlineMap oldWidget) {
+    final id = widget.navigationState.currentFootprintId;
+    if (id == null || id != oldWidget.navigationState.currentFootprintId) {
+      return false;
+    }
+    Footprint? previous;
+    Footprint? current;
+    for (final footprint in oldWidget.footprints) {
+      if (footprint.id == id) previous = footprint;
+    }
+    for (final footprint in widget.footprints) {
+      if (footprint.id == id) current = footprint;
+    }
+    return previous?.lat != current?.lat || previous?.lng != current?.lng;
   }
 
   @override
   void dispose() {
     _tileLoadingTimer?.cancel();
+    _gestureBurstTimer?.cancel();
+    _cameraAnimationController.dispose();
     _mapController.dispose();
     super.dispose();
   }
 
   Footprint? _selectedFootprint() {
     for (final item in _validFootprints) {
-      if (item.id == widget.selectedId) return item;
+      if (item.id == widget.navigationState.currentFootprintId) return item;
     }
     return null;
   }
 
-  List<Footprint> _routeFootprints() {
-    return mapRouteFootprints(widget.footprints);
+  List<FootprintRouteGroup> _routeGroups() {
+    final scope = widget.navigationState.navigationResult.scope;
+    return mapFootprintRouteGroups(
+      footprints: widget.footprints,
+      trips: widget.trips,
+      tripId:
+          scope.kind == FootprintNavigationScopeKind.trip ? scope.tripId : null,
+    );
   }
 
   void focusPoi(PoiSearchResult poi) {
     final point = LatLng(poi.lat, poi.lng);
+    _stopCameraAnimation();
     setState(() {
       _selectedPoi = poi;
     });
-    widget.onSelect(null);
+    widget.onClearSelection();
     if (_mapReady) {
       _mapController.move(point, 15);
     }
   }
 
   CameraFit? _initialFit() {
-    if (widget.selectedId != null || _validFootprints.length < 2) return null;
+    if (widget.navigationState.currentFootprintId != null ||
+        _validFootprints.length < 2) {
+      return null;
+    }
     return CameraFit.coordinates(
       coordinates: [
         for (final item in _validFootprints) LatLng(item.lat, item.lng),
       ],
-      padding: const EdgeInsets.fromLTRB(72, 112, 92, 156),
+      padding: widget.safePadding,
       maxZoom: 13,
       minZoom: 2,
     );
+  }
+
+  void _executeCameraTarget(FootprintMapCameraTarget target) {
+    if (!_mapReady ||
+        !mounted ||
+        widget.navigationState.mapMode != FootprintMapMode.online ||
+        target.generation != widget.navigationState.cameraGeneration ||
+        target.footprintId != widget.navigationState.currentFootprintId ||
+        widget.navigationState.lifecycle != FootprintMapLifecycle.active) {
+      return;
+    }
+    if (!widget.onCameraExecutionStarted(target)) return;
+    _stopCameraAnimation();
+    final camera = _mapController.camera;
+    final point = LatLng(target.lat, target.lng);
+    final safeRect = _safeViewport(camera.nonRotatedSize);
+    final markerOffset = camera.latLngToScreenOffset(point);
+    if (safeRect.contains(markerOffset) && camera.zoom >= 12) {
+      widget.onCameraComplete(
+        generation: target.generation,
+        footprintId: target.footprintId,
+      );
+      return;
+    }
+
+    final targetZoom = camera.zoom < 12 ? target.targetZoom : camera.zoom;
+    final mapCenter = camera.nonRotatedSize.center(Offset.zero);
+    final safeCenter = safeRect.center;
+    final finalOffset = safeCenter - mapCenter;
+    final projectedDistance =
+        (camera.projectAtZoom(point) - camera.projectAtZoom(camera.center))
+            .distance;
+    final farThreshold = camera.nonRotatedSize.longestSide.isFinite
+        ? camera.nonRotatedSize.longestSide * 2
+        : 0;
+    final useImmediateMove = widget.navigationState.reduceMotion ||
+        farThreshold <= 0 ||
+        projectedDistance > farThreshold;
+
+    _executingCameraTarget = target;
+    _cameraMoveAccepted = false;
+    if (useImmediateMove) {
+      final accepted = _mapController.move(
+        point,
+        targetZoom,
+        offset: finalOffset,
+        id: 'footprint-camera-${target.generation}',
+      );
+      _executingCameraTarget = null;
+      if (accepted) {
+        widget.onCameraComplete(
+          generation: target.generation,
+          footprintId: target.footprintId,
+        );
+      } else {
+        widget.onCameraExecutionFailed(
+          generation: target.generation,
+          footprintId: target.footprintId,
+        );
+      }
+      return;
+    }
+
+    final curve = CurvedAnimation(
+      parent: _cameraAnimationController,
+      curve: Curves.easeOutCubic,
+    );
+    _cameraCenterAnimation = LatLngTween(
+      begin: camera.center,
+      end: point,
+    ).animate(curve);
+    _cameraZoomAnimation = Tween<double>(
+      begin: camera.zoom,
+      end: targetZoom,
+    ).animate(curve);
+    _cameraOffsetAnimation = Tween<Offset>(
+      begin: Offset.zero,
+      end: finalOffset,
+    ).animate(curve);
+    _cameraAnimationController.forward(from: 0).whenCompleteOrCancel(() {
+      if (!mounted ||
+          _cameraAnimationController.status != AnimationStatus.completed) {
+        return;
+      }
+      final completedTarget = _executingCameraTarget;
+      _executingCameraTarget = null;
+      if (completedTarget == null) return;
+      if (_cameraMoveAccepted) {
+        widget.onCameraComplete(
+          generation: completedTarget.generation,
+          footprintId: completedTarget.footprintId,
+        );
+      } else {
+        widget.onCameraExecutionFailed(
+          generation: completedTarget.generation,
+          footprintId: completedTarget.footprintId,
+        );
+      }
+    });
+  }
+
+  void _tickCameraAnimation() {
+    final center = _cameraCenterAnimation?.value;
+    final zoom = _cameraZoomAnimation?.value;
+    final offset = _cameraOffsetAnimation?.value;
+    final target = _executingCameraTarget;
+    if (!_mapReady ||
+        center == null ||
+        zoom == null ||
+        offset == null ||
+        target == null) {
+      return;
+    }
+    _cameraMoveAccepted = _mapController.move(
+          center,
+          zoom,
+          offset: offset,
+          id: 'footprint-camera-${target.generation}',
+        ) ||
+        _cameraMoveAccepted;
+  }
+
+  void _stopCameraAnimation() {
+    if (_cameraAnimationController.isAnimating) {
+      _cameraAnimationController.stop();
+    }
+    _cameraCenterAnimation = null;
+    _cameraZoomAnimation = null;
+    _cameraOffsetAnimation = null;
+    _executingCameraTarget = null;
+    _cameraMoveAccepted = false;
+  }
+
+  Rect _safeViewport(Size size) {
+    final width = (size.width - widget.safePadding.horizontal)
+        .clamp(1.0, double.infinity)
+        .toDouble();
+    final height = (size.height - widget.safePadding.vertical)
+        .clamp(1.0, double.infinity)
+        .toDouble();
+    return Rect.fromLTWH(
+      widget.safePadding.left.clamp(0, size.width).toDouble(),
+      widget.safePadding.top.clamp(0, size.height).toDouble(),
+      width,
+      height,
+    );
+  }
+
+  void _reportCurrentOutsideSafeViewport() {
+    if (!_mapReady) return;
+    final selected = _selectedFootprint();
+    if (selected == null) {
+      widget.onSafeViewportChanged(false);
+      return;
+    }
+    final camera = _mapController.camera;
+    final outside = !_safeViewport(camera.nonRotatedSize).contains(
+      camera.latLngToScreenOffset(LatLng(selected.lat, selected.lng)),
+    );
+    widget.onSafeViewportChanged(outside);
+  }
+
+  void _handleMapEvent(MapEvent event) {
+    widget.onMapEventObserved?.call(event);
+    if (!_isUserCameraEvent(event.source)) return;
+    _stopCameraAnimation();
+    if (_gestureBurstTimer == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) widget.onUserGesture();
+      });
+    }
+    _gestureBurstTimer?.cancel();
+    _gestureBurstTimer = Timer(const Duration(milliseconds: 120), () {
+      _gestureBurstTimer = null;
+      if (mounted) _reportCurrentOutsideSafeViewport();
+    });
+  }
+
+  bool _isUserCameraEvent(MapEventSource source) {
+    return switch (source) {
+      MapEventSource.dragStart ||
+      MapEventSource.onDrag ||
+      MapEventSource.dragEnd ||
+      MapEventSource.multiFingerGestureStart ||
+      MapEventSource.onMultiFinger ||
+      MapEventSource.multiFingerEnd ||
+      MapEventSource.flingAnimationController ||
+      MapEventSource.doubleTap ||
+      MapEventSource.doubleTapHold ||
+      MapEventSource.doubleTapZoomAnimationController ||
+      MapEventSource.scrollWheel ||
+      MapEventSource.cursorKeyboardRotation ||
+      MapEventSource.keyboard =>
+        true,
+      _ => false,
+    };
   }
 
   LatLng _initialCenter() {
@@ -372,6 +889,8 @@ class _OnlineFootprintMapState extends State<_OnlineFootprintMap> {
 
   void _zoomBy(double delta) {
     if (!_mapReady) return;
+    _stopCameraAnimation();
+    widget.onUserGesture();
     final camera = _mapController.camera;
     _mapController.move(
       camera.center,
@@ -381,6 +900,8 @@ class _OnlineFootprintMapState extends State<_OnlineFootprintMap> {
 
   void _fitFootprints() {
     if (!_mapReady) return;
+    _stopCameraAnimation();
+    widget.onUserGesture();
     final points = [
       for (final item in _validFootprints) LatLng(item.lat, item.lng),
     ];
@@ -388,7 +909,7 @@ class _OnlineFootprintMapState extends State<_OnlineFootprintMap> {
       _mapController.fitCamera(
         CameraFit.coordinates(
           coordinates: points,
-          padding: const EdgeInsets.fromLTRB(72, 112, 92, 156),
+          padding: widget.safePadding,
           maxZoom: 13,
           minZoom: 2,
         ),
@@ -422,7 +943,11 @@ class _OnlineFootprintMapState extends State<_OnlineFootprintMap> {
       }
       final point = LatLng(position.latitude, position.longitude);
       setState(() => _currentLocation = point);
-      if (_mapReady) _mapController.move(point, 14);
+      if (_mapReady) {
+        _stopCameraAnimation();
+        widget.onUserGesture();
+        _mapController.move(point, 14);
+      }
     } catch (_) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -467,7 +992,7 @@ class _OnlineFootprintMapState extends State<_OnlineFootprintMap> {
 
   @override
   Widget build(BuildContext context) {
-    final route = _routeFootprints();
+    final routeGroups = _routeGroups();
     final selected = _selectedFootprint();
     final initialZoom = selected != null
         ? 14.0
@@ -490,44 +1015,61 @@ class _OnlineFootprintMapState extends State<_OnlineFootprintMap> {
               keepAlive: true,
               onMapReady: () {
                 setState(() => _mapReady = true);
-                _startTileWatchdog();
+                if (widget.includeTileLayer) _startTileWatchdog();
+                widget.onMapReadyObserved?.call();
+                final target = widget.navigationState.readyCameraTarget;
+                if (target != null) {
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    if (mounted) _executeCameraTarget(target);
+                  });
+                } else {
+                  _reportCurrentOutsideSafeViewport();
+                }
               },
               onTap: (_, __) {
-                widget.onSelect(null);
+                widget.onClearSelection();
                 if (_selectedPoi != null) {
                   setState(() => _selectedPoi = null);
                 }
               },
+              onMapEvent: _handleMapEvent,
               onSecondaryTap: (_, point) => _showCreateSheet(point),
               onLongPress: (_, point) => _showCreateSheet(point),
             ),
             children: [
-              TileLayer(
-                key: ValueKey(_tileRetrySeed),
-                urlTemplate: _tileUrlTemplate,
-                fallbackUrl: _fallbackTileUrlTemplate,
-                userAgentPackageName: 'com.travel.mate.travel_mate',
-                maxNativeZoom: 19,
-                errorTileCallback: (_, __, ___) => _handleTileError(),
-                tileBuilder: _trackTile,
-              ),
-              if (route.length > 1)
+              if (widget.includeTileLayer)
+                TileLayer(
+                  key: ValueKey(_tileRetrySeed),
+                  urlTemplate: _tileUrlTemplate,
+                  fallbackUrl: _fallbackTileUrlTemplate,
+                  userAgentPackageName: 'com.travel.mate.travel_mate',
+                  maxNativeZoom: 19,
+                  errorTileCallback: (_, __, ___) => _handleTileError(),
+                  tileBuilder: _trackTile,
+                ),
+              if (routeGroups.any((group) => group.footprints.length > 1))
                 PolylineLayer(
                   polylines: [
-                    Polyline(
-                      points: [
-                        for (final item in route) LatLng(item.lat, item.lng),
-                      ],
-                      color: AppColors.surface,
-                      strokeWidth: 6,
-                    ),
-                    Polyline(
-                      points: [
-                        for (final item in route) LatLng(item.lat, item.lng),
-                      ],
-                      color: AppColors.memoryRoute,
-                      strokeWidth: 3,
-                    ),
+                    for (final group in routeGroups)
+                      if (group.footprints.length > 1)
+                        Polyline(
+                          points: [
+                            for (final item in group.footprints)
+                              LatLng(item.lat, item.lng),
+                          ],
+                          color: AppColors.surface,
+                          strokeWidth: 6,
+                        ),
+                    for (final group in routeGroups)
+                      if (group.footprints.length > 1)
+                        Polyline(
+                          points: [
+                            for (final item in group.footprints)
+                              LatLng(item.lat, item.lng),
+                          ],
+                          color: AppColors.memoryRoute,
+                          strokeWidth: 3,
+                        ),
                   ],
                 ),
               MarkerLayer(
@@ -535,13 +1077,15 @@ class _OnlineFootprintMapState extends State<_OnlineFootprintMap> {
                   for (final item in _validFootprints)
                     Marker(
                       point: LatLng(item.lat, item.lng),
-                      width: 46,
-                      height: 46,
+                      width: 52,
+                      height: 52,
                       child: Center(
-                        child: _PreviewFootprintPin(
+                        child: FootprintMapMarker(
                           footprint: item,
-                          selected: item.id == widget.selectedId,
-                          onTap: () => widget.onSelect(item.id),
+                          selected: item.id ==
+                              widget.navigationState.currentFootprintId,
+                          reduceMotion: widget.navigationState.reduceMotion,
+                          onTap: () => widget.onSelectMarker(item.id),
                         ),
                       ),
                     ),
@@ -583,6 +1127,7 @@ class _OnlineFootprintMapState extends State<_OnlineFootprintMap> {
           child: _PreviewNotice(
             notice: _notice,
             count: _validFootprints.length,
+            preview: false,
           ),
         ),
         Positioned(
@@ -885,17 +1430,24 @@ class _TileErrorBanner extends StatelessWidget {
   }
 }
 
-class _FootprintPreviewMap extends StatelessWidget {
-  const _FootprintPreviewMap({
+class FootprintPreviewMap extends StatelessWidget {
+  const FootprintPreviewMap({
+    super.key,
     required this.footprints,
-    required this.selectedId,
-    required this.onSelect,
+    required this.trips,
+    required this.navigationResult,
+    required this.reduceMotion,
+    required this.onSelectMarker,
+    required this.onClearSelection,
     required this.notice,
   });
 
   final List<Footprint> footprints;
-  final String? selectedId;
-  final ValueChanged<String?> onSelect;
+  final List<Trip> trips;
+  final FootprintNavigationResult navigationResult;
+  final bool reduceMotion;
+  final ValueChanged<String> onSelectMarker;
+  final VoidCallback onClearSelection;
   final String notice;
 
   @override
@@ -908,7 +1460,7 @@ class _FootprintPreviewMap extends StatelessWidget {
             child: ColoredBox(
               color: Theme.of(context).scaffoldBackgroundColor,
               child: const CustomPaint(
-                painter: _PreviewMapPainter(points: []),
+                painter: _PreviewMapPainter(routePointGroups: []),
               ),
             ),
           ),
@@ -941,10 +1493,16 @@ class _FootprintPreviewMap extends StatelessWidget {
     }
 
     final bounds = _PreviewBounds.from(validFootprints);
-    final routeFootprints = mapRouteFootprints(validFootprints);
+    final routeGroups = mapFootprintRouteGroups(
+      footprints: footprints,
+      trips: trips,
+      tripId: navigationResult.scope.kind == FootprintNavigationScopeKind.trip
+          ? navigationResult.scope.tripId
+          : null,
+    );
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
-      onTap: () => onSelect(null),
+      onTap: onClearSelection,
       child: Container(
         color: Theme.of(context).scaffoldBackgroundColor,
         child: LayoutBuilder(
@@ -956,14 +1514,20 @@ class _FootprintPreviewMap extends StatelessWidget {
             final points = [
               for (final fp in validFootprints) bounds.positionOf(fp, size),
             ];
-            final routePoints = [
-              for (final fp in routeFootprints) bounds.positionOf(fp, size),
+            final routePointGroups = [
+              for (final group in routeGroups)
+                [
+                  for (final fp in group.footprints)
+                    bounds.positionOf(fp, size),
+                ],
             ];
             return Stack(
               children: [
                 Positioned.fill(
                   child: CustomPaint(
-                    painter: _PreviewMapPainter(points: routePoints),
+                    painter: _PreviewMapPainter(
+                      routePointGroups: routePointGroups,
+                    ),
                   ),
                 ),
                 Positioned(
@@ -973,16 +1537,19 @@ class _FootprintPreviewMap extends StatelessWidget {
                   child: _PreviewNotice(
                     notice: notice,
                     count: validFootprints.length,
+                    preview: true,
                   ),
                 ),
                 for (var i = 0; i < validFootprints.length; i++)
                   Positioned(
-                    left: points[i].dx - 16,
-                    top: points[i].dy - 16,
-                    child: _PreviewFootprintPin(
+                    left: points[i].dx - 24,
+                    top: points[i].dy - 24,
+                    child: FootprintMapMarker(
                       footprint: validFootprints[i],
-                      selected: validFootprints[i].id == selectedId,
-                      onTap: () => onSelect(validFootprints[i].id),
+                      selected: validFootprints[i].id ==
+                          navigationResult.currentFootprintId,
+                      reduceMotion: reduceMotion,
+                      onTap: () => onSelectMarker(validFootprints[i].id),
                     ),
                   ),
               ],
@@ -995,10 +1562,15 @@ class _FootprintPreviewMap extends StatelessWidget {
 }
 
 class _PreviewNotice extends StatelessWidget {
-  const _PreviewNotice({required this.notice, required this.count});
+  const _PreviewNotice({
+    required this.notice,
+    required this.count,
+    required this.preview,
+  });
 
   final String notice;
   final int count;
+  final bool preview;
 
   @override
   Widget build(BuildContext context) {
@@ -1010,19 +1582,32 @@ class _PreviewNotice extends StatelessWidget {
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
         child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Icon(
-              Icons.map_outlined,
+            Icon(
+              preview ? Icons.map_outlined : Icons.public,
               color: AppColors.primary,
               size: 20,
             ),
             const SizedBox(width: 10),
             Expanded(
-              child: Text(
-                notice,
-                style: Theme.of(context).textTheme.bodySmall,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    preview ? '预览地图 · $notice' : notice,
+                    style: Theme.of(context).textTheme.bodySmall,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  const SizedBox(height: 2),
+                  FootprintRouteDisclaimer(
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
+                  ),
+                ],
               ),
             ),
             const SizedBox(width: 10),
@@ -1364,75 +1949,10 @@ class _MapInfoRow extends StatelessWidget {
   }
 }
 
-class _PreviewFootprintPin extends StatelessWidget {
-  const _PreviewFootprintPin({
-    required this.footprint,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final Footprint footprint;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final color = _colorOf(footprint.type);
-    final colors = Theme.of(context).colorScheme;
-    final displayTitle =
-        const FootprintCatalogService().buildItem(footprint).displayTitle;
-    return Tooltip(
-      message: displayTitle,
-      child: GestureDetector(
-        onTap: onTap,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 160),
-          width: selected ? 40 : 32,
-          height: selected ? 40 : 32,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: colors.surface,
-            shape: BoxShape.circle,
-            border: Border.all(color: color, width: selected ? 3 : 2),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.08),
-                blurRadius: 10,
-                offset: const Offset(0, 3),
-              ),
-            ],
-          ),
-          child: Icon(_iconOf(footprint.type), size: 17, color: color),
-        ),
-      ),
-    );
-  }
-
-  Color _colorOf(FootprintType type) {
-    return switch (type) {
-      FootprintType.attraction => AppColors.primary,
-      FootprintType.restaurant => AppColors.secondary,
-      FootprintType.hotel => AppColors.info,
-      FootprintType.transport => AppColors.memoryRoute,
-      FootprintType.other => AppColors.accent,
-    };
-  }
-
-  IconData _iconOf(FootprintType type) {
-    return switch (type) {
-      FootprintType.attraction => Icons.place_outlined,
-      FootprintType.restaurant => Icons.restaurant_outlined,
-      FootprintType.hotel => Icons.hotel_outlined,
-      FootprintType.transport => Icons.directions_bus_outlined,
-      FootprintType.other => Icons.bookmark_border,
-    };
-  }
-}
-
 class _PreviewMapPainter extends CustomPainter {
-  const _PreviewMapPainter({required this.points});
+  const _PreviewMapPainter({required this.routePointGroups});
 
-  final List<Offset> points;
+  final List<List<Offset>> routePointGroups;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -1457,23 +1977,25 @@ class _PreviewMapPainter extends CustomPainter {
       areaPaint,
     );
 
-    if (points.length < 2) return;
-    final route = Path()..moveTo(points.first.dx, points.first.dy);
-    for (final point in points.skip(1)) {
-      route.lineTo(point.dx, point.dy);
-    }
     final routePaint = Paint()
       ..color = AppColors.memoryRoute
       ..style = PaintingStyle.stroke
       ..strokeWidth = 2.5
       ..strokeCap = StrokeCap.round
       ..strokeJoin = StrokeJoin.round;
-    canvas.drawPath(route, routePaint);
+    for (final points in routePointGroups) {
+      if (points.length < 2) continue;
+      final route = Path()..moveTo(points.first.dx, points.first.dy);
+      for (final point in points.skip(1)) {
+        route.lineTo(point.dx, point.dy);
+      }
+      canvas.drawPath(route, routePaint);
+    }
   }
 
   @override
   bool shouldRepaint(covariant _PreviewMapPainter oldDelegate) {
-    return oldDelegate.points != points;
+    return oldDelegate.routePointGroups != routePointGroups;
   }
 }
 
