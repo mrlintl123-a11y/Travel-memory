@@ -328,19 +328,24 @@ class _MapScaffoldState extends State<_MapScaffold>
                         onCameraExecutionFailed: ({
                           required generation,
                           required footprintId,
+                          required reason,
                         }) {
-                          return _navigationController.failCameraExecution(
+                          return _navigationController
+                              .failCameraExecutionWithFact(
                             generation: generation,
                             footprintId: footprintId,
+                            reason: reason,
                           );
                         },
                         onCameraComplete: ({
                           required generation,
                           required footprintId,
+                          required kind,
                         }) {
-                          return _navigationController.completeCamera(
+                          return _navigationController.completeCameraWithFact(
                             generation: generation,
                             footprintId: footprintId,
+                            kind: kind,
                           );
                         },
                         safePadding: safePadding,
@@ -448,13 +453,15 @@ class FootprintOnlineMap extends StatefulWidget {
   final VoidCallback onUserGesture;
   final ValueChanged<bool> onSafeViewportChanged;
   final bool Function(FootprintMapCameraTarget target) onCameraExecutionStarted;
-  final bool Function({
+  final FootprintMapCameraFailureFact? Function({
     required int generation,
     required String footprintId,
+    required FootprintMapCameraFailureReason reason,
   }) onCameraExecutionFailed;
-  final bool Function({
+  final FootprintMapCameraStableFact? Function({
     required int generation,
     required String footprintId,
+    required FootprintMapCameraStableKind kind,
   }) onCameraComplete;
   final EdgeInsets safePadding;
   final String notice;
@@ -653,6 +660,7 @@ class FootprintOnlineMapState extends State<FootprintOnlineMap>
       widget.onCameraComplete(
         generation: target.generation,
         footprintId: target.footprintId,
+        kind: FootprintMapCameraStableKind.alreadyInsideSafeViewport,
       );
       return;
     }
@@ -685,11 +693,13 @@ class FootprintOnlineMapState extends State<FootprintOnlineMap>
         widget.onCameraComplete(
           generation: target.generation,
           footprintId: target.footprintId,
+          kind: FootprintMapCameraStableKind.immediateMove,
         );
       } else {
         widget.onCameraExecutionFailed(
           generation: target.generation,
           footprintId: target.footprintId,
+          reason: FootprintMapCameraFailureReason.moveRejected,
         );
       }
       return;
@@ -723,11 +733,14 @@ class FootprintOnlineMapState extends State<FootprintOnlineMap>
         widget.onCameraComplete(
           generation: completedTarget.generation,
           footprintId: completedTarget.footprintId,
+          kind: FootprintMapCameraStableKind.cameraAnimated,
         );
       } else {
         widget.onCameraExecutionFailed(
           generation: completedTarget.generation,
           footprintId: completedTarget.footprintId,
+          reason:
+              FootprintMapCameraFailureReason.animationProducedNoAcceptedMove,
         );
       }
     });
