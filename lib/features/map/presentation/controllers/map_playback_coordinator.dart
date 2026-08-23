@@ -1,6 +1,7 @@
 import 'package:flutter/scheduler.dart';
 
 import '../../../../core/services/footprint_navigation_models.dart';
+import '../../../../core/services/footprint_navigation_service.dart';
 import '../../../../core/services/footprint_route_service.dart';
 import '../../../../core/services/travel_playback_models.dart';
 import '../../../../core/services/travel_playback_service.dart';
@@ -31,6 +32,28 @@ class MapPlaybackStartResult {
       playbackStartResult == TravelPlaybackStartResult.started;
 }
 
+/// A read-only selector row derived with the same Navigation and Playback
+/// services used by the production start pipeline.
+class MapPlaybackTripCandidate {
+  const MapPlaybackTripCandidate({
+    required this.tripId,
+    required this.title,
+    required this.snapshotBuildResult,
+  });
+
+  final String tripId;
+  final String title;
+  final TravelPlaybackSnapshotBuildResult snapshotBuildResult;
+
+  int get playableCount => snapshotBuildResult.playableCount;
+  int get excludedCount =>
+      snapshotBuildResult.excludedPartialCount +
+      snapshotBuildResult.excludedUnknownCount +
+      snapshotBuildResult.excludedInvalidCoordinateCount +
+      snapshotBuildResult.excludedRelationshipInvalidCount;
+  bool get isPlayable => snapshotBuildResult.isSuccess && playableCount >= 2;
+}
+
 /// Page-level, one-way bridge between Playback and map Navigation.
 ///
 /// This class deliberately owns no Playback state machine, camera animation,
@@ -47,13 +70,16 @@ class MapPlaybackCoordinator {
     MapPlaybackPostFrameScheduler? schedulePostFrame,
     this.onPlaybackUiEvent,
     TravelPlaybackService playbackService = const TravelPlaybackService(),
+    FootprintNavigationService navigationService =
+        const FootprintNavigationService(),
   })  : _footprints = List<Footprint>.of(footprints),
         _trips = List<Trip>.of(trips),
         _isMapReady = isMapReady,
         _isMounted = isMounted,
         _schedulePostFrame =
             schedulePostFrame ?? SchedulerBinding.instance.addPostFrameCallback,
-        _playbackService = playbackService;
+        _playbackService = playbackService,
+        _navigationService = navigationService;
 
   final FootprintMapNavigationController navigationController;
   final TravelPlaybackController playbackController;
@@ -62,6 +88,7 @@ class MapPlaybackCoordinator {
   final MapPlaybackMountedReader _isMounted;
   final MapPlaybackPostFrameScheduler _schedulePostFrame;
   final TravelPlaybackService _playbackService;
+  final FootprintNavigationService _navigationService;
 
   List<Footprint> _footprints;
   List<Trip> _trips;
@@ -74,6 +101,84 @@ class MapPlaybackCoordinator {
   bool get isDisposed => _disposed;
   int get debugSelectionInvocationCount => _selectionInvocationCount;
   int get debugSelectionAckCount => _selectionAckCount;
+
+  /// Builds selector rows in the repository-provided Trip display order.
+  /// This is a pure preview: it never changes Navigation scope or Playback.
+  List<MapPlaybackTripCandidate> buildTripCandidates() {
+    if (_disposed) return const [];
+    final relationships = FootprintTripRelationshipIndex.build(
+      footprints: _footprints,
+      trips: _trips,
+    );
+    return [
+      for (final trip in _trips)
+        MapPlaybackTripCandidate(
+          tripId: trip.id,
+          title: trip.title.trim().isEmpty ? '未命名行程' : trip.title.trim(),
+          snapshotBuildResult: _previewSnapshot(
+            trip,
+            relationships,
+          ),
+        ),
+    ];
+  }
+
+  /// Resolves only the product-approved direct-entry case: Navigation current
+  /// has one valid Trip relationship and that Trip has a playable snapshot.
+  String? resolveDirectEntryTripId() {
+    if (_disposed) return null;
+    final currentId = navigationController.currentFootprintId;
+    if (currentId == null) return null;
+    final relationships = FootprintTripRelationshipIndex.build(
+      footprints: _footprints,
+      trips: _trips,
+    );
+    final tripId = relationships.validTripIdByFootprintId[currentId];
+    if (tripId == null) return null;
+    for (final candidate in buildTripCandidates()) {
+      if (candidate.tripId == tripId && candidate.isPlayable) return tripId;
+    }
+    return null;
+  }
+
+  void pausePlayback() {
+    if (_disposed) return;
+    playbackController.pause(TravelPlaybackPauseReason.user);
+  }
+
+  bool resumePlayback() => !_disposed && playbackController.resume();
+
+  bool replayPlayback() => !_disposed && playbackController.replay();
+
+  void stopPlayback() {
+    if (_disposed) return;
+    playbackController.stop();
+  }
+
+  void setPlaybackSpeed(TravelPlaybackSpeed speed) {
+    if (_disposed) return;
+    playbackController.setSpeed(speed);
+  }
+
+  /// Reopens the card at the saved snapshot anchor without resuming dwell.
+  bool restorePlaybackCard() {
+    if (_disposed || !_hasPlaybackSession) return false;
+    if (navigationController.currentFootprintId != null) return true;
+    final state = playbackController.state;
+    if (state.playableFootprintIds.isEmpty) return false;
+    final index = (state.resumeIndex ?? 0)
+        .clamp(0, state.playableFootprintIds.length - 1);
+    if (state.status == TravelPlaybackStatus.completed) {
+      return navigationController.selectMarker(
+        state.playableFootprintIds[index],
+      );
+    }
+    playbackController.handleMarkerSelectionRequested(
+      footprintId: state.playableFootprintIds[index],
+      classification: TravelPlaybackMarkerClassification.inSnapshot,
+    );
+    return navigationController.currentFootprintId != null;
+  }
 
   /// Establishes the requested explicit Trip scope, builds the immutable
   /// snapshot from that exact Navigation result, then starts Playback.
@@ -127,6 +232,24 @@ class MapPlaybackCoordinator {
     return MapPlaybackStartResult(
       snapshotBuildResult: snapshotBuildResult,
       playbackStartResult: playbackController.start(snapshot),
+    );
+  }
+
+  TravelPlaybackSnapshotBuildResult _previewSnapshot(
+    Trip trip,
+    FootprintTripRelationshipIndex relationships,
+  ) {
+    final navigationResult = _navigationService.startSession(
+      footprints: _footprints,
+      trips: _trips,
+      explicitTripId: trip.id,
+    );
+    return _playbackService.buildSnapshot(
+      requestedTripId: trip.id,
+      navigationResult: navigationResult,
+      footprints: _footprints,
+      trips: _trips,
+      relationshipIndex: relationships,
     );
   }
 
@@ -266,6 +389,11 @@ class MapPlaybackCoordinator {
   void handleCardCloseRequested() {
     if (_disposed) return;
     if (_hasPlaybackSession) {
+      if (playbackController.state.status == TravelPlaybackStatus.completed) {
+        _cancelPlaybackCamera();
+        navigationController.closeSelection();
+        return;
+      }
       playbackController.handleCardCloseRequested();
     } else {
       navigationController.closeSelection();
