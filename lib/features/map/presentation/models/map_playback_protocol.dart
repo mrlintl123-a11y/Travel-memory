@@ -82,6 +82,37 @@ class FootprintMapPlaybackSelectionRejected
   final FootprintMapPlaybackSelectionRejectionReason reason;
 }
 
+sealed class FootprintMapPlaybackScopePreparationResult {
+  const FootprintMapPlaybackScopePreparationResult();
+}
+
+class FootprintMapPlaybackScopePreparationAccepted
+    extends FootprintMapPlaybackScopePreparationResult {
+  const FootprintMapPlaybackScopePreparationAccepted({
+    required this.navigationScope,
+    required this.currentFootprintId,
+    required this.navigationGeneration,
+    required this.cameraGeneration,
+  });
+
+  final FootprintNavigationScope navigationScope;
+  final String? currentFootprintId;
+  final int navigationGeneration;
+  final int cameraGeneration;
+}
+
+enum FootprintMapPlaybackScopePreparationRejectionReason {
+  disposed,
+  invalidRequestedTrip,
+}
+
+class FootprintMapPlaybackScopePreparationRejected
+    extends FootprintMapPlaybackScopePreparationResult {
+  const FootprintMapPlaybackScopePreparationRejected({required this.reason});
+
+  final FootprintMapPlaybackScopePreparationRejectionReason reason;
+}
+
 enum FootprintMapAutomaticCameraCancelResult {
   cancelled,
   noMatchingTarget,

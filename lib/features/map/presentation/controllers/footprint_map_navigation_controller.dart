@@ -181,6 +181,43 @@ class FootprintMapNavigationController {
 
   String? get currentFootprintId => state.navigationResult.currentFootprintId;
 
+  /// Establishes the exact explicit Trip scope required by Playback before a
+  /// snapshot is built. An invalid request leaves the existing scope intact;
+  /// it never falls back to Global or an inferred Trip.
+  FootprintMapPlaybackScopePreparationResult
+      prepareExplicitTripScopeForPlayback(String requestedTripId) {
+    if (_disposed) {
+      return const FootprintMapPlaybackScopePreparationRejected(
+        reason: FootprintMapPlaybackScopePreparationRejectionReason.disposed,
+      );
+    }
+    final result = _navigationService.startSession(
+      footprints: _footprints,
+      trips: _trips,
+      selectedFootprintId: currentFootprintId,
+      explicitTripId: requestedTripId,
+    );
+    final scope = result.scope;
+    if (scope.kind != FootprintNavigationScopeKind.trip ||
+        scope.origin != FootprintNavigationScopeOrigin.explicitTrip ||
+        scope.tripId != requestedTripId) {
+      return const FootprintMapPlaybackScopePreparationRejected(
+        reason: FootprintMapPlaybackScopePreparationRejectionReason
+            .invalidRequestedTrip,
+      );
+    }
+
+    _explicitTripId = requestedTripId;
+    _replaceNavigationResult(result);
+    _cancelCamera(phase: _restingCameraPhase());
+    return FootprintMapPlaybackScopePreparationAccepted(
+      navigationScope: state.navigationResult.scope,
+      currentFootprintId: currentFootprintId,
+      navigationGeneration: state.navigationGeneration,
+      cameraGeneration: state.cameraGeneration,
+    );
+  }
+
   bool selectMarker(String footprintId) {
     if (_disposed || footprintId == currentFootprintId) return false;
     final result = _navigationService.resolveScopeForDirectSelection(
@@ -210,7 +247,15 @@ class FootprintMapNavigationController {
     required String expectedTripId,
     required FootprintMapRequestToken requestToken,
     required bool isMapReady,
+    FootprintMapSelectionCause cameraCause =
+        FootprintMapSelectionCause.playback,
   }) {
+    assert(
+      cameraCause == FootprintMapSelectionCause.playback ||
+          cameraCause == FootprintMapSelectionCause.marker ||
+          cameraCause == FootprintMapSelectionCause.previous ||
+          cameraCause == FootprintMapSelectionCause.next,
+    );
     if (_disposed) {
       return FootprintMapPlaybackSelectionRejected(
         requestToken: requestToken,
@@ -296,7 +341,7 @@ class FootprintMapNavigationController {
     }
     _replaceNavigationResult(result);
     _scheduleCurrentCamera(
-      FootprintMapSelectionCause.playback,
+      cameraCause,
       requestToken: requestToken,
     );
 
@@ -557,7 +602,10 @@ class FootprintMapNavigationController {
     _notify();
   }
 
-  void setMapMode(FootprintMapMode mode) {
+  void setMapMode(
+    FootprintMapMode mode, {
+    bool restoreCurrentCamera = true,
+  }) {
     if (_disposed || state.mapMode == mode) return;
     _supersedeLatestPlaybackRequest();
     _cameraCoalescingTimer?.cancel();
@@ -574,6 +622,7 @@ class FootprintMapNavigationController {
     );
     _notify();
     if (mode == FootprintMapMode.online &&
+        restoreCurrentCamera &&
         state.lifecycle == FootprintMapLifecycle.active &&
         currentFootprintId != null) {
       _scheduleCurrentCamera(FootprintMapSelectionCause.returnToCurrent);
