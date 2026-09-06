@@ -29,6 +29,11 @@ class FootprintInfoCard extends StatelessWidget {
     this.nextTitle,
     this.tripLabel,
     this.onReturnToCurrent,
+    this.playbackHeader,
+    this.onPlaybackToggle,
+    this.onPlaybackStop,
+    this.onPlaybackPrevious,
+    this.onPlaybackNext,
   });
 
   final Footprint? footprint;
@@ -42,6 +47,11 @@ class FootprintInfoCard extends StatelessWidget {
   final String? nextTitle;
   final String? tripLabel;
   final VoidCallback? onReturnToCurrent;
+  final Widget? playbackHeader;
+  final VoidCallback? onPlaybackToggle;
+  final VoidCallback? onPlaybackStop;
+  final VoidCallback? onPlaybackPrevious;
+  final VoidCallback? onPlaybackNext;
 
   @override
   Widget build(BuildContext context) {
@@ -50,6 +60,18 @@ class FootprintInfoCard extends StatelessWidget {
     final index = navigationResult.currentIndex;
     final total = navigationResult.totalCount;
     final timeGroup = navigationResult.currentTimeGroup;
+    final playbackMode = playbackHeader != null;
+    final shortcutBindings = <ShortcutActivator, VoidCallback>{
+      const SingleActivator(LogicalKeyboardKey.arrowLeft): playbackMode
+          ? () => onPlaybackPrevious?.call()
+          : () => onPrevious?.call(),
+      const SingleActivator(LogicalKeyboardKey.arrowRight):
+          playbackMode ? () => onPlaybackNext?.call() : () => onNext?.call(),
+      if (playbackMode && onPlaybackToggle != null)
+        const SingleActivator(LogicalKeyboardKey.space): onPlaybackToggle!,
+      if (playbackMode && onPlaybackStop != null)
+        const SingleActivator(LogicalKeyboardKey.escape): onPlaybackStop!,
+    };
 
     if (index == null || total == 0) return const SizedBox.shrink();
 
@@ -75,14 +97,7 @@ class FootprintInfoCard extends StatelessWidget {
           ],
         ),
         child: CallbackShortcuts(
-          bindings: {
-            const SingleActivator(LogicalKeyboardKey.arrowLeft): () {
-              onPrevious?.call();
-            },
-            const SingleActivator(LogicalKeyboardKey.arrowRight): () {
-              onNext?.call();
-            },
-          },
+          bindings: shortcutBindings,
           child: FocusTraversalGroup(
             policy: OrderedTraversalPolicy(),
             child: Focus(
@@ -98,18 +113,19 @@ class FootprintInfoCard extends StatelessWidget {
                       mainAxisSize: MainAxisSize.min,
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        _NavigationHeader(
-                          compact: compact,
-                          scopeLabel: navigationResult.scope.label,
-                          index: index,
-                          total: total,
-                          timeGroup: timeGroup,
-                          previousTitle: previousTitle,
-                          nextTitle: nextTitle,
-                          onPrevious: onPrevious,
-                          onNext: onNext,
-                          onClose: onClose,
-                        ),
+                        playbackHeader ??
+                            _NavigationHeader(
+                              compact: compact,
+                              scopeLabel: navigationResult.scope.label,
+                              index: index,
+                              total: total,
+                              timeGroup: timeGroup,
+                              previousTitle: previousTitle,
+                              nextTitle: nextTitle,
+                              onPrevious: onPrevious,
+                              onNext: onNext,
+                              onClose: onClose,
+                            ),
                         const SizedBox(height: 8),
                         Flexible(
                           fit: FlexFit.loose,

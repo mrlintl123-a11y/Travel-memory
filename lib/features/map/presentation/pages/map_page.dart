@@ -15,24 +15,42 @@ import '../../../../core/services/footprint_catalog_service.dart';
 import '../../../../core/services/footprint_navigation_models.dart';
 import '../../../../core/services/footprint_route_service.dart';
 import '../../../../core/services/location_service.dart';
+import '../../../../core/services/travel_playback_models.dart';
 import '../../../../data/models/admin_settings.dart';
 import '../../../../data/models/footprint.dart';
 import '../../../../data/models/photo.dart';
 import '../../../../data/models/trip.dart';
 import '../../../../shared/widgets/empty_view.dart';
 import '../controllers/footprint_map_navigation_controller.dart';
+import '../controllers/map_playback_coordinator.dart';
+import '../controllers/travel_playback_controller.dart';
+import '../models/travel_playback_state.dart';
 import '../providers/map_providers.dart';
 import '../widgets/footprint_info_card.dart';
 import '../widgets/footprint_map_marker.dart';
 import '../widgets/footprint_route_disclaimer.dart';
 import '../widgets/poi_search_sheet.dart';
+import '../widgets/travel_playback_controls.dart';
+import '../widgets/travel_playback_disclaimer.dart';
+import '../widgets/travel_playback_trip_selector.dart';
 
 /// 地图首页
 ///
 /// Web、桌面和高德接入前的移动端先使用开放在线底图。
 /// 离线模式与网络异常时保留本地足迹预览作为兜底。
 class MapPage extends ConsumerWidget {
-  const MapPage({super.key});
+  const MapPage({
+    super.key,
+    this.playbackTestController,
+    this.playbackScheduler,
+    this.includeOnlineTileLayer = true,
+  });
+
+  /// Non-visual hooks used only by real-Page integration tests until Phase C
+  /// provides the production Playback controls.
+  final MapPagePlaybackTestController? playbackTestController;
+  final TravelPlaybackScheduler? playbackScheduler;
+  final bool includeOnlineTileLayer;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -52,6 +70,9 @@ class MapPage extends ConsumerWidget {
       notice: _noticeFor(settings),
       showOnlineMap: settings.mapMode != MapDisplayMode.preview &&
           settings.mapMode != MapDisplayMode.offlineOpenMap,
+      playbackTestController: playbackTestController,
+      playbackScheduler: playbackScheduler,
+      includeOnlineTileLayer: includeOnlineTileLayer,
     );
   }
 
@@ -69,6 +90,82 @@ class MapPage extends ConsumerWidget {
   }
 }
 
+/// Test-visible command/observation surface for exercising the production
+/// MapPage coordinator without adding temporary controls to the product UI.
+class MapPagePlaybackTestController {
+  _MapScaffoldState? _state;
+
+  bool get isAttached => _state != null;
+  TravelPlaybackState get playbackState =>
+      _requireState()._playbackController.state;
+  FootprintMapNavigationState get navigationState =>
+      _requireState()._navigationController.state;
+  int get activeDwellTimerCount =>
+      _requireState()._playbackController.activeDwellTimerCount;
+  int get selectionInvocationCount =>
+      _requireState()._playbackCoordinator.debugSelectionInvocationCount;
+  int get selectionAckCount =>
+      _requireState()._playbackCoordinator.debugSelectionAckCount;
+  bool get mapReady =>
+      _requireState()._onlineMapKey.currentState?.debugMapReady == true;
+  bool get cameraAnimating =>
+      _requireState()._onlineMapKey.currentState?.debugCameraAnimating == true;
+
+  MapPlaybackStartResult startPlayback(String requestedTripId) {
+    return _requireState()._playbackCoordinator.startPlayback(requestedTripId);
+  }
+
+  void setCurrentOutsideSafeViewport(bool outside) {
+    _requireState()
+        ._navigationController
+        .setCurrentOutsideSafeViewport(outside);
+  }
+
+  void deliverCameraStable(FootprintMapCameraStableFact fact) {
+    _requireState()._playbackCoordinator.handleCameraStable(fact);
+  }
+
+  void reconcilePlaybackData({
+    required Iterable<Footprint> footprints,
+    required Iterable<Trip> trips,
+  }) {
+    _requireState()._playbackCoordinator.updateData(
+          footprints: footprints,
+          trips: trips,
+        );
+  }
+
+  void _attach(_MapScaffoldState state) {
+    _state = state;
+  }
+
+  void _detach(_MapScaffoldState state) {
+    if (identical(_state, state)) _state = null;
+  }
+
+  _MapScaffoldState _requireState() {
+    final state = _state;
+    if (state == null) {
+      throw StateError('MapPagePlaybackTestController is not attached.');
+    }
+    return state;
+  }
+}
+
+class _PendingPlaybackAnnouncement {
+  const _PendingPlaybackAnnouncement({
+    required this.label,
+    required this.playbackGeneration,
+    required this.playbackTripId,
+    required this.epoch,
+  });
+
+  final String label;
+  final int playbackGeneration;
+  final String? playbackTripId;
+  final int epoch;
+}
+
 class _MapScaffold extends StatefulWidget {
   const _MapScaffold({
     required this.footprints,
@@ -79,6 +176,9 @@ class _MapScaffold extends StatefulWidget {
     required this.settings,
     required this.notice,
     required this.showOnlineMap,
+    required this.playbackTestController,
+    required this.playbackScheduler,
+    required this.includeOnlineTileLayer,
   });
 
   final List<Footprint> footprints;
@@ -89,6 +189,9 @@ class _MapScaffold extends StatefulWidget {
   final AdminSettings settings;
   final String notice;
   final bool showOnlineMap;
+  final MapPagePlaybackTestController? playbackTestController;
+  final TravelPlaybackScheduler? playbackScheduler;
+  final bool includeOnlineTileLayer;
 
   @override
   State<_MapScaffold> createState() => _MapScaffoldState();
@@ -99,7 +202,18 @@ class _MapScaffoldState extends State<_MapScaffold>
   final _onlineMapKey = GlobalKey<FootprintOnlineMapState>();
   final _infoCardKey = GlobalKey();
   late final FootprintMapNavigationController _navigationController;
+  late final TravelPlaybackController _playbackController;
+  late final MapPlaybackCoordinator _playbackCoordinator;
   double _infoCardHeight = 0;
+  bool _disposing = false;
+  Timer? _playbackAnnouncementTimer;
+  DateTime? _lastAutomaticAnnouncementAt;
+  _PendingPlaybackAnnouncement? _pendingAutomaticAnnouncement;
+  String? _playbackAnnouncement;
+  int _playbackAnnouncementSerial = 0;
+  int _playbackAnnouncementEpoch = 0;
+  bool _announceNextAutomaticImmediately = false;
+  String? _observedPlaybackTripId;
 
   FootprintMapMode get _mapMode =>
       widget.showOnlineMap ? FootprintMapMode.online : FootprintMapMode.preview;
@@ -116,6 +230,24 @@ class _MapScaffoldState extends State<_MapScaffold>
       onStateChanged: _handleNavigationStateChanged,
       onCurrentFootprintChanged: _handleCurrentFootprintChanged,
     );
+    _playbackController = TravelPlaybackController(
+      readNavigationCurrentId: () => _navigationController.currentFootprintId,
+      scheduler: widget.playbackScheduler,
+      onStateChanged: _handlePlaybackStateChanged,
+      onEffect: (effect) => _playbackCoordinator.handlePlaybackEffect(effect),
+      onUiEvent: (event) => _playbackCoordinator.handlePlaybackUiEvent(event),
+    );
+    _playbackCoordinator = MapPlaybackCoordinator(
+      navigationController: _navigationController,
+      playbackController: _playbackController,
+      footprints: widget.footprints,
+      trips: widget.trips,
+      isMapReady: () => _onlineMapKey.currentState?.debugMapReady == true,
+      isMounted: () => mounted,
+      onPlaybackUiEvent: _handlePlaybackUiEvent,
+    );
+    widget.playbackTestController?._attach(this);
+    _playbackCoordinator.handleMapModeChanged(_mapMode);
     if (widget.selectedId != null &&
         _navigationController.currentFootprintId == null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -133,7 +265,7 @@ class _MapScaffoldState extends State<_MapScaffold>
   void didChangeDependencies() {
     super.didChangeDependencies();
     final media = MediaQuery.of(context);
-    _navigationController.setReduceMotion(
+    _playbackCoordinator.handleReduceMotionChanged(
       media.disableAnimations || media.accessibleNavigation,
     );
   }
@@ -141,28 +273,44 @@ class _MapScaffoldState extends State<_MapScaffold>
   @override
   void didUpdateWidget(covariant _MapScaffold oldWidget) {
     super.didUpdateWidget(oldWidget);
-    _navigationController.setMapMode(_mapMode);
-    _navigationController.updateData(
+    if (!identical(
+      oldWidget.playbackTestController,
+      widget.playbackTestController,
+    )) {
+      oldWidget.playbackTestController?._detach(this);
+      widget.playbackTestController?._attach(this);
+    }
+    _playbackCoordinator.handleMapModeChanged(_mapMode);
+    _playbackCoordinator.updateData(
       footprints: widget.footprints,
       trips: widget.trips,
     );
     if (widget.selectedId != _navigationController.currentFootprintId) {
-      _navigationController.selectExternal(widget.selectedId);
+      _playbackCoordinator.handleExternalSelection(widget.selectedId);
     }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      _navigationController.setLifecycle(FootprintMapLifecycle.active);
+      _playbackCoordinator.handleLifecycleChanged(
+        FootprintMapLifecycle.active,
+      );
     } else {
-      _navigationController.setLifecycle(FootprintMapLifecycle.inactive);
+      _playbackCoordinator.handleLifecycleChanged(
+        FootprintMapLifecycle.inactive,
+      );
     }
   }
 
   @override
   void dispose() {
+    _disposing = true;
     WidgetsBinding.instance.removeObserver(this);
+    widget.playbackTestController?._detach(this);
+    _invalidatePlaybackAnnouncements(updateUi: false);
+    _playbackCoordinator.dispose();
+    _playbackController.dispose();
     _navigationController.dispose();
     super.dispose();
   }
@@ -173,8 +321,24 @@ class _MapScaffoldState extends State<_MapScaffold>
     _scheduleCardMeasurement();
   }
 
+  void _handlePlaybackStateChanged(TravelPlaybackState state) {
+    final sessionInvalidated = _observedPlaybackTripId != null &&
+        (state.playbackTripId != _observedPlaybackTripId ||
+            state.status == TravelPlaybackStatus.idle ||
+            state.status == TravelPlaybackStatus.disposed);
+    _observedPlaybackTripId = state.playbackTripId;
+    if (sessionInvalidated) {
+      _invalidatePlaybackAnnouncements();
+    }
+    if (mounted && !_disposing) {
+      setState(() {});
+      _scheduleCardMeasurement();
+    }
+  }
+
   void _handleCurrentFootprintChanged(String? footprintId) {
     if (widget.selectedId != footprintId) widget.onSelect(footprintId);
+    _playbackCoordinator.handleNavigationCurrentChanged(footprintId);
   }
 
   void _scheduleCardMeasurement() {
@@ -188,15 +352,18 @@ class _MapScaffoldState extends State<_MapScaffold>
   }
 
   void _selectMarker(String footprintId) {
-    _navigationController.selectMarker(footprintId);
+    _playbackCoordinator.handleMarkerSelectionRequested(footprintId);
   }
 
   void _closeSelection() {
-    _navigationController.closeSelection();
+    if (_playbackController.state.playbackTripId != null) {
+      _invalidatePlaybackAnnouncements();
+    }
+    _playbackCoordinator.handleCardCloseRequested();
   }
 
   void _reconcileData() {
-    _navigationController.updateData(
+    _playbackCoordinator.updateData(
       footprints: widget.footprints,
       trips: widget.trips,
     );
@@ -230,6 +397,306 @@ class _MapScaffoldState extends State<_MapScaffold>
     return tripId == null
         ? null
         : relationships.validTripsById[tripId]?.title.trim();
+  }
+
+  Trip? _tripById(String? id) {
+    if (id == null) return null;
+    for (final trip in widget.trips) {
+      if (trip.id == id) return trip;
+    }
+    return null;
+  }
+
+  String _tripTitle(String? id) {
+    final title = _tripById(id)?.title.trim();
+    return title == null || title.isEmpty ? '未命名行程' : title;
+  }
+
+  Future<void> _handlePlaybackEntry() async {
+    final playbackState = _playbackController.state;
+    if (playbackState.playbackTripId != null) {
+      if (!_playbackCoordinator.restorePlaybackCard()) {
+        _showPlaybackMessage('暂时无法恢复回放卡片，请稍后再试。');
+      }
+      return;
+    }
+
+    final candidates = _playbackCoordinator.buildTripCandidates();
+    final scope = _navigationController.state.navigationResult.scope;
+    if (scope.kind == FootprintNavigationScopeKind.trip &&
+        scope.tripId != null) {
+      final candidate = _candidateById(candidates, scope.tripId!);
+      if (candidate?.isPlayable == true) {
+        _startPlayback(scope.tripId!);
+      } else {
+        _showPlaybackMessage(_unavailableCandidateMessage(candidate));
+      }
+      return;
+    }
+
+    final directTripId = _playbackCoordinator.resolveDirectEntryTripId();
+    if (directTripId != null) {
+      _startPlayback(directTripId);
+      return;
+    }
+
+    final selectedTripId = await showTravelPlaybackTripSelector(
+      context: context,
+      options: [
+        for (final candidate in candidates)
+          TravelPlaybackTripOption(
+            tripId: candidate.tripId,
+            title: candidate.title,
+            playableCount: candidate.playableCount,
+            excludedCount: candidate.excludedCount,
+            enabled: candidate.isPlayable,
+          ),
+      ],
+    );
+    if (!mounted || selectedTripId == null) return;
+    _startPlayback(selectedTripId);
+  }
+
+  MapPlaybackTripCandidate? _candidateById(
+    List<MapPlaybackTripCandidate> candidates,
+    String tripId,
+  ) {
+    for (final candidate in candidates) {
+      if (candidate.tripId == tripId) return candidate;
+    }
+    return null;
+  }
+
+  void _startPlayback(String tripId) {
+    _invalidatePlaybackAnnouncements();
+    _announceNextAutomaticImmediately = true;
+    final result = _playbackCoordinator.startPlayback(tripId);
+    if (result.started) {
+      _showPlaybackMessage(TravelPlaybackDisclaimer.text);
+      return;
+    }
+    _announceNextAutomaticImmediately = false;
+    _showPlaybackMessage(_startFailureMessage(result));
+  }
+
+  String _startFailureMessage(MapPlaybackStartResult result) {
+    final failure = result.snapshotBuildResult?.failure;
+    if (failure != null) {
+      return switch (failure) {
+        TravelPlaybackSnapshotFailure.insufficientPlayableFootprints =>
+          '该行程只有 1 条可回放足迹，至少需要 2 条。',
+        TravelPlaybackSnapshotFailure.noPlayableFootprints =>
+          '该行程没有可回放足迹。请先补充有日期和位置的足迹。',
+        TravelPlaybackSnapshotFailure.tripNotFound => '未找到该行程，无法开始回放。',
+        TravelPlaybackSnapshotFailure.ambiguousTrip => '行程信息不明确，暂时无法开始回放。',
+        TravelPlaybackSnapshotFailure.invalidTripRelationship ||
+        TravelPlaybackSnapshotFailure.invalidRequestedScope =>
+          '该行程的足迹关系已变化，暂时无法开始回放。',
+      };
+    }
+    return switch (result.playbackStartResult) {
+      TravelPlaybackStartResult.alreadyActive => '已有回放正在进行，请先停止当前回放。',
+      TravelPlaybackStartResult.inactive => '应用恢复后即可开始回放。',
+      TravelPlaybackStartResult.disposed => '回放暂时不可用，请重新进入地图。',
+      TravelPlaybackStartResult.invalidSnapshot => '该行程至少需要 2 条有日期和位置的足迹。',
+      TravelPlaybackStartResult.started || null => '暂时无法开始回放，请稍后再试。',
+    };
+  }
+
+  String _unavailableCandidateMessage(MapPlaybackTripCandidate? candidate) {
+    if (candidate == null) return '未找到该行程，无法开始回放。';
+    if (candidate.playableCount == 1) {
+      return '该行程只有 1 条可回放足迹，至少需要 2 条。';
+    }
+    if (candidate.playableCount == 0) {
+      return '该行程没有可回放足迹。请先补充有日期和位置的足迹。';
+    }
+    return '该行程暂时无法开始回放。';
+  }
+
+  void _showPlaybackMessage(String message) {
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (messenger == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _disposing || !messenger.mounted) return;
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(message)));
+    });
+  }
+
+  void _togglePlayback() {
+    final status = _playbackController.state.status;
+    switch (status) {
+      case TravelPlaybackStatus.preparing:
+      case TravelPlaybackStatus.playing:
+        _playbackCoordinator.pausePlayback();
+      case TravelPlaybackStatus.paused:
+        _announceNextAutomaticImmediately = true;
+        _playbackCoordinator.resumePlayback();
+      case TravelPlaybackStatus.completed:
+        _invalidatePlaybackAnnouncements();
+        _announceNextAutomaticImmediately = true;
+        _playbackCoordinator.replayPlayback();
+      case TravelPlaybackStatus.idle:
+      case TravelPlaybackStatus.disposed:
+        break;
+    }
+  }
+
+  void _stopPlayback() {
+    _invalidatePlaybackAnnouncements();
+    _playbackCoordinator.stopPlayback();
+  }
+
+  int? _playbackControlIndex(
+    TravelPlaybackState state,
+    String? navigationCurrentId,
+  ) {
+    return state.resolveCurrentPlaybackIndex(navigationCurrentId) ??
+        state.resumeIndex;
+  }
+
+  void _handlePlaybackUiEvent(TravelPlaybackUiEvent event) {
+    if (!mounted || _disposing) return;
+    switch (event.type) {
+      case TravelPlaybackUiEventType.automaticCurrentPresented:
+        final label = _playbackItemAnnouncement(event.footprintId);
+        if (label == null) return;
+        if (_announceNextAutomaticImmediately ||
+            _isFinalPlaybackItem(event.footprintId) ||
+            _playbackController.state.speed == TravelPlaybackSpeed.half ||
+            _playbackController.state.speed == TravelPlaybackSpeed.normal) {
+          _announceNextAutomaticImmediately = false;
+          _announcePlaybackNow(label);
+        } else {
+          _queueFastPlaybackAnnouncement(event, label);
+        }
+      case TravelPlaybackUiEventType.manualSelectionPresented:
+        final label = _playbackItemAnnouncement(event.footprintId);
+        if (label != null) _announcePlaybackNow(label);
+      case TravelPlaybackUiEventType.playbackCompleted:
+        final item = _playbackItemAnnouncement(event.footprintId);
+        _announcePlaybackNow(
+          item == null ? '回放已完成' : '回放已完成，$item',
+        );
+      case TravelPlaybackUiEventType.playbackPaused:
+        _invalidatePlaybackAnnouncements();
+      case TravelPlaybackUiEventType.speedChanged:
+        return;
+      case TravelPlaybackUiEventType.selectionRejected:
+        _invalidatePlaybackAnnouncements();
+        final message = _selectionRejectedMessage(
+          event.selectionRejectionReason,
+        );
+        if (message != null) _showPlaybackMessage(message);
+        return;
+      case TravelPlaybackUiEventType.cameraFailure:
+        return;
+      case TravelPlaybackUiEventType.sessionUnavailable:
+        _invalidatePlaybackAnnouncements();
+        _showPlaybackMessage('这个行程现在无法继续回放。');
+    }
+  }
+
+  String? _selectionRejectedMessage(
+    TravelPlaybackSelectionRejectionReason? reason,
+  ) {
+    return switch (reason) {
+      TravelPlaybackSelectionRejectionReason.stale => null,
+      TravelPlaybackSelectionRejectionReason.outsideScope ||
+      TravelPlaybackSelectionRejectionReason.invalidRelationship =>
+        '当前足迹不属于这次回放行程，回放已暂停。',
+      TravelPlaybackSelectionRejectionReason.notFound ||
+      TravelPlaybackSelectionRejectionReason.invalidCoordinate ||
+      TravelPlaybackSelectionRejectionReason.navigationUnavailable ||
+      TravelPlaybackSelectionRejectionReason.unknown ||
+      null =>
+        '当前足迹暂时无法定位，回放已暂停。',
+    };
+  }
+
+  String? _playbackItemAnnouncement(String? footprintId) {
+    final footprint = _footprintById(footprintId);
+    final state = _playbackController.state;
+    final index = state.resolveCurrentPlaybackIndex(footprintId);
+    if (footprint == null || index == null || state.playableCount == 0) {
+      return null;
+    }
+    final title =
+        const FootprintCatalogService().buildItem(footprint).displayTitle;
+    return '第 ${index + 1} 项，共 ${state.playableCount} 项，$title';
+  }
+
+  bool _isFinalPlaybackItem(String? footprintId) {
+    final state = _playbackController.state;
+    final index = state.resolveCurrentPlaybackIndex(footprintId);
+    return index != null && index == state.playableCount - 1;
+  }
+
+  void _queueFastPlaybackAnnouncement(
+    TravelPlaybackUiEvent event,
+    String label,
+  ) {
+    const interval = Duration(seconds: 4);
+    final now = DateTime.now();
+    final last = _lastAutomaticAnnouncementAt;
+    if (last == null || now.difference(last) >= interval) {
+      _announcePlaybackNow(label);
+      return;
+    }
+    _pendingAutomaticAnnouncement = _PendingPlaybackAnnouncement(
+      label: label,
+      playbackGeneration: event.playbackGeneration,
+      playbackTripId: _playbackController.state.playbackTripId,
+      epoch: _playbackAnnouncementEpoch,
+    );
+    _playbackAnnouncementTimer ??= Timer(
+      interval - now.difference(last),
+      () {
+        _playbackAnnouncementTimer = null;
+        final pending = _pendingAutomaticAnnouncement;
+        _pendingAutomaticAnnouncement = null;
+        final state = _playbackController.state;
+        if (pending != null &&
+            mounted &&
+            !_disposing &&
+            pending.epoch == _playbackAnnouncementEpoch &&
+            pending.playbackGeneration == state.generation &&
+            pending.playbackTripId == state.playbackTripId &&
+            state.status == TravelPlaybackStatus.playing) {
+          _announcePlaybackNow(pending.label);
+        }
+      },
+    );
+  }
+
+  void _announcePlaybackNow(String label) {
+    _cancelPendingPlaybackAnnouncement();
+    _lastAutomaticAnnouncementAt = DateTime.now();
+    setState(() {
+      _playbackAnnouncement = label;
+      _playbackAnnouncementSerial++;
+    });
+  }
+
+  void _cancelPendingPlaybackAnnouncement() {
+    _playbackAnnouncementTimer?.cancel();
+    _playbackAnnouncementTimer = null;
+    _pendingAutomaticAnnouncement = null;
+    _playbackAnnouncementEpoch++;
+  }
+
+  void _invalidatePlaybackAnnouncements({bool updateUi = true}) {
+    _cancelPendingPlaybackAnnouncement();
+    _announceNextAutomaticImmediately = false;
+    if (_playbackAnnouncement == null) return;
+    if (updateUi && mounted && !_disposing) {
+      setState(() => _playbackAnnouncement = null);
+    } else {
+      _playbackAnnouncement = null;
+    }
   }
 
   Future<void> _openPoiSearch() async {
@@ -271,6 +738,24 @@ class _MapScaffoldState extends State<_MapScaffold>
     final current = _footprintById(currentId);
     final previous = _footprintById(navigationResult.previousFootprintId);
     final next = _footprintById(navigationResult.nextFootprintId);
+    final playbackState = _playbackController.state;
+    final hasPlaybackSession = playbackState.playbackTripId != null &&
+        playbackState.status != TravelPlaybackStatus.idle &&
+        playbackState.status != TravelPlaybackStatus.disposed;
+    final playbackIndex = _playbackControlIndex(playbackState, currentId);
+    final playbackPrevious =
+        hasPlaybackSession && playbackIndex != null && playbackIndex > 0
+            ? () => _playbackCoordinator.handleManualStep(
+                  TravelPlaybackStepDirection.previous,
+                )
+            : null;
+    final playbackNext = hasPlaybackSession &&
+            playbackIndex != null &&
+            playbackIndex < playbackState.playableCount - 1
+        ? () => _playbackCoordinator.handleManualStep(
+              TravelPlaybackStepDirection.next,
+            )
+        : null;
     if (currentId != null) _scheduleCardMeasurement();
 
     return Scaffold(
@@ -301,6 +786,7 @@ class _MapScaffoldState extends State<_MapScaffold>
       ),
       body: LayoutBuilder(
         builder: (context, constraints) {
+          final cardToolsReady = currentId != null && _infoCardHeight > 0;
           final safePadding = EdgeInsets.fromLTRB(
             84,
             84,
@@ -320,7 +806,8 @@ class _MapScaffoldState extends State<_MapScaffold>
                         navigationState: navigationState,
                         onSelectMarker: _selectMarker,
                         onClearSelection: _closeSelection,
-                        onUserGesture: _navigationController.userGestureStarted,
+                        onUserGesture:
+                            _playbackCoordinator.handleUserMapInteraction,
                         onSafeViewportChanged:
                             _navigationController.setCurrentOutsideSafeViewport,
                         onCameraExecutionStarted:
@@ -328,23 +815,35 @@ class _MapScaffoldState extends State<_MapScaffold>
                         onCameraExecutionFailed: ({
                           required generation,
                           required footprintId,
+                          required reason,
                         }) {
-                          return _navigationController.failCameraExecution(
+                          final fact =
+                              _navigationController.failCameraExecutionWithFact(
                             generation: generation,
                             footprintId: footprintId,
+                            reason: reason,
                           );
+                          _playbackCoordinator.handleCameraFailure(fact);
+                          return fact;
                         },
                         onCameraComplete: ({
                           required generation,
                           required footprintId,
+                          required kind,
                         }) {
-                          return _navigationController.completeCamera(
+                          final fact =
+                              _navigationController.completeCameraWithFact(
                             generation: generation,
                             footprintId: footprintId,
+                            kind: kind,
                           );
+                          _playbackCoordinator.handleCameraStable(fact);
+                          return fact;
                         },
                         safePadding: safePadding,
                         notice: widget.notice,
+                        includeTileLayer: widget.includeOnlineTileLayer,
+                        onMapReadyObserved: _playbackCoordinator.handleMapReady,
                       )
                     : FootprintPreviewMap(
                         footprints: widget.footprints,
@@ -356,25 +855,33 @@ class _MapScaffoldState extends State<_MapScaffold>
                         notice: widget.notice,
                       ),
               ),
-              Positioned(
-                right: 12,
-                top: 76,
-                child: _MapToolTray(
-                  footprints: widget.footprints,
-                  settings: widget.settings,
+              if (currentId == null || cardToolsReady)
+                Positioned(
+                  right: 12,
+                  top: currentId == null ? 76 : null,
+                  bottom: currentId == null ? null : _infoCardHeight + 12,
+                  child: _MapToolTray(
+                    footprints: widget.footprints,
+                    settings: widget.settings,
+                    playbackStatus: playbackState.status,
+                    onPlayback: _handlePlaybackEntry,
+                    horizontal: currentId != null,
+                  ),
                 ),
-              ),
-              Positioned(
-                right: 12,
-                bottom: currentId != null ? _infoCardHeight + 12 : 54,
-                child: FloatingActionButton(
-                  heroTag: 'map_add',
-                  backgroundColor: AppColors.primary,
-                  foregroundColor: AppColors.textOnPrimary,
-                  onPressed: () => context.push(RouteNames.footprintCreate),
-                  child: const Icon(Icons.add_location_alt_outlined),
+              if (currentId == null || cardToolsReady)
+                Positioned(
+                  left: currentId == null ? null : 220,
+                  right: currentId == null ? 12 : null,
+                  bottom: currentId == null ? 54 : _infoCardHeight + 84,
+                  child: FloatingActionButton(
+                    key: const ValueKey('map_add_footprint'),
+                    heroTag: 'map_add',
+                    backgroundColor: AppColors.primary,
+                    foregroundColor: AppColors.textOnPrimary,
+                    onPressed: () => context.push(RouteNames.footprintCreate),
+                    child: const Icon(Icons.add_location_alt_outlined),
+                  ),
                 ),
-              ),
               if (currentId != null)
                 Positioned(
                   left: 0,
@@ -397,19 +904,57 @@ class _MapScaffoldState extends State<_MapScaffold>
                               .buildItem(next)
                               .displayTitle,
                       tripLabel: _tripLabelFor(current),
+                      playbackHeader: hasPlaybackSession
+                          ? TravelPlaybackControls(
+                              state: playbackState,
+                              navigationCurrentId: currentId,
+                              tripTitle:
+                                  _tripTitle(playbackState.playbackTripId),
+                              onPrevious: playbackPrevious,
+                              onTogglePlayback: _togglePlayback,
+                              onNext: playbackNext,
+                              onStop: _stopPlayback,
+                              onSpeedChanged:
+                                  _playbackCoordinator.setPlaybackSpeed,
+                              onClose: _closeSelection,
+                            )
+                          : null,
+                      onPlaybackPrevious:
+                          hasPlaybackSession ? playbackPrevious : null,
+                      onPlaybackToggle:
+                          hasPlaybackSession ? _togglePlayback : null,
+                      onPlaybackNext: hasPlaybackSession ? playbackNext : null,
+                      onPlaybackStop: hasPlaybackSession ? _stopPlayback : null,
                       onPrevious: navigationResult.previousFootprintId == null
                           ? null
-                          : _navigationController.selectPrevious,
+                          : () => _playbackCoordinator.handleManualStep(
+                                TravelPlaybackStepDirection.previous,
+                              ),
                       onNext: navigationResult.nextFootprintId == null
                           ? null
-                          : _navigationController.selectNext,
-                      onReturnToCurrent:
-                          navigationState.isCurrentFootprintOutsideSafeViewport
-                              ? _navigationController.returnToCurrentFootprint
-                              : null,
+                          : () => _playbackCoordinator.handleManualStep(
+                                TravelPlaybackStepDirection.next,
+                              ),
+                      onReturnToCurrent: navigationState
+                              .isCurrentFootprintOutsideSafeViewport
+                          ? _playbackCoordinator.handleReturnToCurrentRequested
+                          : null,
                       onClose: _closeSelection,
                       onRetry: _reconcileData,
                     ),
+                  ),
+                ),
+              if (_playbackAnnouncement != null)
+                Positioned(
+                  left: 0,
+                  top: 0,
+                  child: Semantics(
+                    key: ValueKey(
+                      'playback_announcement_$_playbackAnnouncementSerial',
+                    ),
+                    liveRegion: true,
+                    label: _playbackAnnouncement!,
+                    child: const SizedBox.shrink(),
                   ),
                 ),
             ],
@@ -448,13 +993,15 @@ class FootprintOnlineMap extends StatefulWidget {
   final VoidCallback onUserGesture;
   final ValueChanged<bool> onSafeViewportChanged;
   final bool Function(FootprintMapCameraTarget target) onCameraExecutionStarted;
-  final bool Function({
+  final FootprintMapCameraFailureFact? Function({
     required int generation,
     required String footprintId,
+    required FootprintMapCameraFailureReason reason,
   }) onCameraExecutionFailed;
-  final bool Function({
+  final FootprintMapCameraStableFact? Function({
     required int generation,
     required String footprintId,
+    required FootprintMapCameraStableKind kind,
   }) onCameraComplete;
   final EdgeInsets safePadding;
   final String notice;
@@ -653,6 +1200,7 @@ class FootprintOnlineMapState extends State<FootprintOnlineMap>
       widget.onCameraComplete(
         generation: target.generation,
         footprintId: target.footprintId,
+        kind: FootprintMapCameraStableKind.alreadyInsideSafeViewport,
       );
       return;
     }
@@ -685,11 +1233,13 @@ class FootprintOnlineMapState extends State<FootprintOnlineMap>
         widget.onCameraComplete(
           generation: target.generation,
           footprintId: target.footprintId,
+          kind: FootprintMapCameraStableKind.immediateMove,
         );
       } else {
         widget.onCameraExecutionFailed(
           generation: target.generation,
           footprintId: target.footprintId,
+          reason: FootprintMapCameraFailureReason.moveRejected,
         );
       }
       return;
@@ -723,11 +1273,14 @@ class FootprintOnlineMapState extends State<FootprintOnlineMap>
         widget.onCameraComplete(
           generation: completedTarget.generation,
           footprintId: completedTarget.footprintId,
+          kind: FootprintMapCameraStableKind.cameraAnimated,
         );
       } else {
         widget.onCameraExecutionFailed(
           generation: completedTarget.generation,
           footprintId: completedTarget.footprintId,
+          reason:
+              FootprintMapCameraFailureReason.animationProducedNoAcceptedMove,
         );
       }
     });
@@ -994,6 +1547,10 @@ class FootprintOnlineMapState extends State<FootprintOnlineMap>
   Widget build(BuildContext context) {
     final routeGroups = _routeGroups();
     final selected = _selectedFootprint();
+    final systemBottom = MediaQuery.paddingOf(context).bottom;
+    final cardControlsReady =
+        widget.navigationState.currentFootprintId != null &&
+            widget.safePadding.bottom > systemBottom + 13;
     final initialZoom = selected != null
         ? 14.0
         : _validFootprints.length == 1
@@ -1132,13 +1689,17 @@ class FootprintOnlineMapState extends State<FootprintOnlineMap>
         ),
         Positioned(
           left: 12,
-          top: 82,
+          top: cardControlsReady ? null : 82,
+          bottom: cardControlsReady
+              ? widget.safePadding.bottom - systemBottom + 72
+              : null,
           child: _MapNavigationControls(
             locating: _locating,
             onZoomIn: () => _zoomBy(1),
             onZoomOut: () => _zoomBy(-1),
             onFit: _fitFootprints,
             onLocate: _locateMe,
+            horizontal: cardControlsReady,
           ),
         ),
         if (_validFootprints.isEmpty && _selectedPoi == null)
@@ -1276,6 +1837,7 @@ class _MapNavigationControls extends StatelessWidget {
     required this.onZoomOut,
     required this.onFit,
     required this.onLocate,
+    this.horizontal = false,
   });
 
   final bool locating;
@@ -1283,6 +1845,7 @@ class _MapNavigationControls extends StatelessWidget {
   final VoidCallback onZoomOut;
   final VoidCallback onFit;
   final VoidCallback onLocate;
+  final bool horizontal;
 
   @override
   Widget build(BuildContext context) {
@@ -1291,28 +1854,33 @@ class _MapNavigationControls extends StatelessWidget {
       color: colors.surface,
       borderRadius: BorderRadius.circular(8),
       elevation: 1,
-      child: Column(
+      child: Flex(
+        direction: horizontal ? Axis.horizontal : Axis.vertical,
         mainAxisSize: MainAxisSize.min,
         children: [
           IconButton(
+            key: const ValueKey('map_zoom_in'),
             onPressed: onZoomIn,
             icon: const Icon(Icons.add),
             tooltip: '放大地图',
           ),
-          const SizedBox(width: 32, child: Divider()),
+          _MapControlDivider(horizontal: horizontal),
           IconButton(
+            key: const ValueKey('map_zoom_out'),
             onPressed: onZoomOut,
             icon: const Icon(Icons.remove),
             tooltip: '缩小地图',
           ),
-          const SizedBox(width: 32, child: Divider()),
+          _MapControlDivider(horizontal: horizontal),
           IconButton(
+            key: const ValueKey('map_fit_footprints'),
             onPressed: onFit,
             icon: const Icon(Icons.center_focus_strong_outlined),
             tooltip: '查看全部足迹',
           ),
-          const SizedBox(width: 32, child: Divider()),
+          _MapControlDivider(horizontal: horizontal),
           IconButton(
+            key: const ValueKey('map_locate_me'),
             onPressed: locating ? null : onLocate,
             icon: locating
                 ? const SizedBox(
@@ -1326,6 +1894,19 @@ class _MapNavigationControls extends StatelessWidget {
         ],
       ),
     );
+  }
+}
+
+class _MapControlDivider extends StatelessWidget {
+  const _MapControlDivider({required this.horizontal});
+
+  final bool horizontal;
+
+  @override
+  Widget build(BuildContext context) {
+    return horizontal
+        ? const SizedBox(height: 32, child: VerticalDivider(width: 1))
+        : const SizedBox(width: 32, child: Divider(height: 1));
   }
 }
 
@@ -1629,10 +2210,16 @@ class _MapToolTray extends StatelessWidget {
   const _MapToolTray({
     required this.footprints,
     required this.settings,
+    required this.playbackStatus,
+    required this.onPlayback,
+    this.horizontal = false,
   });
 
   final List<Footprint> footprints;
   final AdminSettings settings;
+  final TravelPlaybackStatus playbackStatus;
+  final VoidCallback onPlayback;
+  final bool horizontal;
 
   @override
   Widget build(BuildContext context) {
@@ -1643,28 +2230,56 @@ class _MapToolTray extends StatelessWidget {
       elevation: 1,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
-        child: Column(
+        child: Flex(
+          direction: horizontal ? Axis.horizontal : Axis.vertical,
           mainAxisSize: MainAxisSize.min,
           children: [
             _MapToolButton(
+              key: const ValueKey('travel_playback_entry'),
+              icon: switch (playbackStatus) {
+                TravelPlaybackStatus.paused => Icons.pause_circle_outline,
+                TravelPlaybackStatus.completed => Icons.replay_circle_filled,
+                TravelPlaybackStatus.preparing ||
+                TravelPlaybackStatus.playing =>
+                  Icons.play_circle_fill,
+                TravelPlaybackStatus.idle ||
+                TravelPlaybackStatus.disposed =>
+                  Icons.play_circle_outline,
+              },
+              label: '回放',
+              semanticsLabel: '行程回放',
+              active: playbackStatus != TravelPlaybackStatus.idle &&
+                  playbackStatus != TravelPlaybackStatus.disposed,
+              onTap: onPlayback,
+              compact: horizontal,
+            ),
+            _MapToolButton(
+              key: const ValueKey('map_tool_checkin'),
               icon: Icons.where_to_vote_outlined,
               label: '打卡',
               onTap: () => context.push(RouteNames.checkinPlaces),
+              compact: horizontal,
             ),
             _MapToolButton(
+              key: const ValueKey('map_tool_offline'),
               icon: Icons.offline_pin_outlined,
               label: '离线',
               onTap: () => _showOfflineSheet(context, settings),
+              compact: horizontal,
             ),
             _MapToolButton(
+              key: const ValueKey('map_tool_weather'),
               icon: Icons.wb_sunny_outlined,
               label: '天气',
               onTap: () => _showWeatherSheet(context, footprints),
+              compact: horizontal,
             ),
             _MapToolButton(
+              key: const ValueKey('map_tool_scenic'),
               icon: Icons.attractions_outlined,
               label: '景点',
               onTap: () => _showScenicSheet(context, footprints),
+              compact: horizontal,
             ),
           ],
         ),
@@ -1699,31 +2314,67 @@ class _MapToolTray extends StatelessWidget {
 
 class _MapToolButton extends StatelessWidget {
   const _MapToolButton({
+    super.key,
     required this.icon,
     required this.label,
     required this.onTap,
+    this.semanticsLabel,
+    this.active = false,
+    this.compact = false,
   });
 
   final IconData icon;
   final String label;
   final VoidCallback onTap;
+  final String? semanticsLabel;
+  final bool active;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
-    return SizedBox(
-      width: 54,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(8),
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 8),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, color: AppColors.primary, size: 20),
-              const SizedBox(height: 4),
-              Text(label, style: Theme.of(context).textTheme.labelSmall),
-            ],
+    return Semantics(
+      button: true,
+      label: semanticsLabel ?? label,
+      child: ExcludeSemantics(
+        child: Tooltip(
+          message: semanticsLabel ?? label,
+          child: SizedBox(
+            width: compact ? 48 : 54,
+            height: compact ? 48 : null,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(8),
+              onTap: onTap,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 48),
+                child: compact
+                    ? Icon(
+                        icon,
+                        color: active ? AppColors.accent : AppColors.primary,
+                        size: 20,
+                      )
+                    : Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 8),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              icon,
+                              color:
+                                  active ? AppColors.accent : AppColors.primary,
+                              size: 20,
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              label,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.labelSmall,
+                            ),
+                          ],
+                        ),
+                      ),
+              ),
+            ),
           ),
         ),
       ),

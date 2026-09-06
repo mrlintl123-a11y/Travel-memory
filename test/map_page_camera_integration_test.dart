@@ -519,19 +519,23 @@ class _CameraHarnessState extends State<_CameraHarness> {
             onCameraExecutionFailed: ({
               required generation,
               required footprintId,
+              required reason,
             }) {
-              return controller.failCameraExecution(
+              return controller.failCameraExecutionWithFact(
                 generation: generation,
                 footprintId: footprintId,
+                reason: reason,
               );
             },
             onCameraComplete: ({
               required generation,
               required footprintId,
+              required kind,
             }) {
-              return controller.completeCamera(
+              return controller.completeCameraWithFact(
                 generation: generation,
                 footprintId: footprintId,
+                kind: kind,
               );
             },
             safePadding: EdgeInsets.fromLTRB(60, 60, 60, cardHeight + 12),
