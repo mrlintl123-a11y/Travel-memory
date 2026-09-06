@@ -1,5 +1,7 @@
 # Travel Mate 足迹
 
+> 项目恢复入口：[当前项目状态与后续计划](PROJECT_STATUS.md)（2026-09-06）。稳定版与 v0.4 开发进展分开记录，以下功能介绍不代表 v0.4 已发布。
+
 <p align="center">
   <img src="assets/icons/app_icon.svg" width="96" alt="Travel Mate app icon">
 </p>
@@ -21,9 +23,9 @@ Travel Mate 围绕“照片 -> 地点 -> 足迹 -> 行程 -> 回忆”构建完�
 
 当前稳定基线：
 
-- 应用版本：`0.35.0+3`
+- 应用版本：`0.35.0+4`
 - Git tag：`v0.35-travel-memory`
-- 验证结果：`flutter analyze` 通过，308 项测试通过，macOS 与 Web Release 构建通过
+- 验证结果：历史 v0.35 文档曾记录 308 项测试；当前 v0.4 集成分支的重新验证记录见 [PROJECT_STATUS.md](PROJECT_STATUS.md)
 - 主要运行目标：macOS；iOS、Android 与 Web 保留对应实现或降级入口
 
 ## 核心流程
